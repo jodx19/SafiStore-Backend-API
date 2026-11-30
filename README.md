@@ -9,9 +9,9 @@
 <h1 align="center">🛡️ SafiStore — Backend API</h1>
 
 <p align="center">
-  <strong>Production-ready RESTful API powering a modern e-commerce platform</strong>
+  <strong>RESTful API for an e-commerce store: catalog, cart, orders, reviews and an admin panel</strong>
   <br />
-  Secure · Scalable · Clean Architecture
+  ASP.NET Core 8 · EF Core · JWT
 </p>
 
 ---
@@ -35,7 +35,7 @@
 
 ## 🚀 Overview
 
-SafiStore Backend is a **production-hardened** REST API built with ASP.NET Core 8. It powers the full e-commerce lifecycle — from product browsing and cart management to order processing, reviews, and an admin panel.
+SafiStore Backend is a REST API built with ASP.NET Core 8. The Angular storefront that uses it is [safistore-front-end-angular-](https://github.com/jodx19/safistore-front-end-angular-). It powers the full e-commerce lifecycle — from product browsing and cart management to order processing, reviews, and an admin panel.
 
 ### Key Features
 
@@ -59,7 +59,7 @@ SafiStore Backend is a **production-hardened** REST API built with ASP.NET Core 
 |-------|-----------|
 | **Runtime** | ASP.NET Core 8 |
 | **ORM** | Entity Framework Core 8 |
-| **Database** | SQL Server (localdb / production) |
+| **Database** | SQL Server (LocalDB or a server). `docker-compose.yml` also starts a PostgreSQL 15 container and the project references the Npgsql provider, but `Program.cs` configures SQL Server |
 | **Auth** | JWT Bearer + ASP.NET Core Identity |
 | **API Docs** | Swagger / OpenAPI |
 | **Rate Limiting** | AspNetCoreRateLimit |
@@ -70,7 +70,7 @@ SafiStore Backend is a **production-hardened** REST API built with ASP.NET Core 
 
 ## 🏗 Architecture
 
-The project follows **Clean Architecture** principles with clear separation of concerns:
+A single ASP.NET Core project organised in layers (controllers, services, data access, DTOs and validators):
 
 ```
 SafiStore.Api/
@@ -239,6 +239,12 @@ Category ── Products
 
 ---
 
+## 🔁 Continuous integration
+
+A GitHub Actions workflow (`.github/workflows/ci.yml`) restores and builds `SafiStore.Api/SafiStore.Api.sln` on .NET 8 for every push to `main` and every pull request.
+
+---
+
 ## 🧪 Getting Started
 
 ### Prerequisites
@@ -264,6 +270,8 @@ dotnet ef database update
 dotnet run
 ```
 
+The URLs below come from `launchSettings.json`. Swagger UI is enabled in all environments, so restrict or disable it if you expose the API publicly.
+
 The API will be available at:
 - **HTTPS**: `https://localhost:7111`
 - **HTTP**: `http://localhost:5084`
@@ -279,12 +287,11 @@ docker build -t safistore-api .
 docker-compose up
 ```
 
-### Default Admin Account
+### Default admin account
 
-When the database is seeded for the first time, a default admin account is created:
+On first start the database seeder creates an `admin@safistore.com` account with the Admin role (see `SafiStore.Api/Data/DbSeeder.cs`). Change its password immediately after the first login, and do not run a public instance with the seeded password.
 
-| Field | Value |
-|-------|-------|
+-------|-------|
 | **Email** | `admin@safistore.com` |
 | **Password** | `Admin@123` |
 
@@ -361,14 +368,14 @@ The API is compatible with:
 - **CORS**: Restricted to specific origins
 - **Error Handling**: Production errors never expose stack traces
 - **SQL Injection**: EF Core parameterized queries
-- **XSS**: Anti-forgery headers via middleware
+- **Security headers**: added by `SecurityHeadersMiddleware`
 - **Soft Deletes**: Products use `IsDeleted` flag instead of hard deletion
 
 ---
 
 ## 📄 License
 
-This project is licensed under the MIT License.
+No license file is included in this repository yet.
 
 ---
 
