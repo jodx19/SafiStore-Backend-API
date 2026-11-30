@@ -17,3 +17,10 @@ Thumbs.db
 # secrets
 .env
 **/appsettings.Production.json
+# Deployment credentials and local config (never commit)
+*.publishSettings
+**/PublishProfiles/*.pubxml
+**/PublishProfiles/*.pubxml.user
+*.user
+.env
+appsettings.Production.json
