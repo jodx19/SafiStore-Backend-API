@@ -33,7 +33,7 @@ namespace SafiStore.Api.Infrastructure.Services
 
             _context.Notifications.Add(notification);
             await _context.SaveChangesAsync();
-            _logger.LogInformation("Notification created for User {UserId}: {Message}", userId, message);
+            _logger.LogInformation("Notification {NotificationType} created for user {UserId}", type, userId);
         }
 
         public async Task<List<Notification>> GetNotificationsForUserAsync(int userId)
@@ -52,14 +52,19 @@ namespace SafiStore.Api.Infrastructure.Services
                 .CountAsync(n => n.UserId == userId && !n.IsRead);
         }
 
-        public async Task MarkAsReadAsync(int notificationId)
+        public async Task<bool> MarkAsReadAsync(int userId, int notificationId)
         {
-            var notification = await _context.Notifications.FindAsync(notificationId);
-            if (notification != null)
-            {
-                notification.IsRead = true;
-                await _context.SaveChangesAsync();
-            }
+            // Ownership is part of the predicate: never load-then-check in a separate step.
+            var updated = await _context.Notifications
+                .Where(n => n.Id == notificationId && n.UserId == userId && !n.IsRead)
+                .ExecuteUpdateAsync(s => s.SetProperty(n => n.IsRead, true));
+
+            if (updated > 0) return true;
+
+            // Already read by the same owner still counts as success (idempotent).
+            return await _context.Notifications
+                .AsNoTracking()
+                .AnyAsync(n => n.Id == notificationId && n.UserId == userId);
         }
 
         public async Task MarkAllAsReadAsync(int userId)

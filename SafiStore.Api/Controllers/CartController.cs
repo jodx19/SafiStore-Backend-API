@@ -1,30 +1,28 @@
+using System.Threading.Tasks;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using SafiStore.Api.Application.DTOs;
 using SafiStore.Api.Common.Extensions;
 using SafiStore.Api.Infrastructure.Services;
-using System.Threading.Tasks;
 
 namespace SafiStore.Api.Controllers
 {
     [ApiController]
     [Route("api/v1/[controller]")]
-    [Authorize]  // All cart operations require authentication
+    [Authorize]
     public class CartController : ControllerBase
     {
         private readonly ICartService _cartService;
+
         public CartController(ICartService cartService) => _cartService = cartService;
 
-        /// <summary>Get the current user's cart (items + total).</summary>
+        /// <summary>Get the current user's cart (items, subtotal, tax, shipping, total).</summary>
         [HttpGet]
-        public async Task<ActionResult<ApiResponse<object>>> GetCart()
+        public async Task<ActionResult<ApiResponse<CartDto>>> GetCart()
         {
             var userId = User.GetUserIdOrThrow();
-            var items  = await _cartService.GetUserCartAsync(userId);
-            var total  = await _cartService.GetCartTotalAsync(userId);
-
-            var payload = new { items, total };
-            return Ok(ApiResponse<object>.Ok(payload, "Cart retrieved successfully"));
+            var cart = await _cartService.GetCartAsync(userId);
+            return Ok(ApiResponse<CartDto>.Ok(cart, "Cart retrieved successfully"));
         }
 
         /// <summary>Add an item to the cart.</summary>
@@ -38,7 +36,7 @@ namespace SafiStore.Api.Controllers
             var result = await _cartService.AddToCartAsync(userId, dto.ProductId, dto.Quantity);
 
             if (!result.Success)
-                return BadRequest(ApiResponse<CartItemDto>.Error(result.ErrorCode ?? "CART_ERROR", result.Message ?? "Unable to add item to cart"));
+                return MapFailure(result);
 
             return Ok(ApiResponse<CartItemDto>.Ok(result.Data!, result.Message ?? "Item added to cart"));
         }
@@ -51,13 +49,11 @@ namespace SafiStore.Api.Controllers
                 return BadRequest(ApiResponse<CartItemDto>.Error("VALIDATION_ERROR", "Invalid input", ModelState));
 
             var userId = User.GetUserIdOrThrow();
-            try
-            {
-                var item = await _cartService.UpdateCartItemAsync(userId, cartItemId, dto.Quantity);
-                return Ok(ApiResponse<CartItemDto>.Ok(item, "Cart item updated"));
-            }
-            catch (ArgumentException ex)          { return BadRequest(ApiResponse<CartItemDto>.Error("INVALID", ex.Message)); }
-            catch (InvalidOperationException ex)  { return BadRequest(ApiResponse<CartItemDto>.Error("BUSINESS_ERROR", ex.Message)); }
+            var result = await _cartService.UpdateCartItemAsync(userId, cartItemId, dto.Quantity);
+            if (!result.Success)
+                return MapFailure(result);
+
+            return Ok(ApiResponse<CartItemDto>.Ok(result.Data!, result.Message ?? "Cart item updated"));
         }
 
         /// <summary>Remove a single item from the cart.</summary>
@@ -65,12 +61,17 @@ namespace SafiStore.Api.Controllers
         public async Task<ActionResult<ApiResponse<object>>> RemoveItem(int cartItemId)
         {
             var userId = User.GetUserIdOrThrow();
-            try
+            var result = await _cartService.RemoveFromCartAsync(userId, cartItemId);
+            if (!result.Success)
             {
-                await _cartService.RemoveFromCartAsync(userId, cartItemId);
-                return Ok(ApiResponse<object>.Ok(null, "Item removed"));
+                var code = result.ErrorCode ?? "CART_ERROR";
+                var message = result.Message ?? "Cart operation failed";
+                return code == "NOT_FOUND"
+                    ? NotFound(ApiResponse<object>.Error(code, message))
+                    : BadRequest(ApiResponse<object>.Error(code, message));
             }
-            catch (ArgumentException ex) { return BadRequest(ApiResponse<object>.Error("INVALID", ex.Message)); }
+
+            return Ok(ApiResponse<object>.Ok(null, "Item removed"));
         }
 
         /// <summary>Clear all items from the current user's cart.</summary>
@@ -78,11 +79,31 @@ namespace SafiStore.Api.Controllers
         public async Task<ActionResult<ApiResponse<object>>> ClearCart()
         {
             var userId = User.GetUserIdOrThrow();
-            await _cartService.ClearCartAsync(userId);
+            var result = await _cartService.ClearCartAsync(userId);
+            if (!result.Success)
+            {
+                var code = result.ErrorCode ?? "CART_ERROR";
+                var message = result.Message ?? "Cart operation failed";
+                return code == "NOT_FOUND"
+                    ? NotFound(ApiResponse<object>.Error(code, message))
+                    : BadRequest(ApiResponse<object>.Error(code, message));
+            }
+
             return Ok(ApiResponse<object>.Ok(null, "Cart cleared"));
         }
 
-        // NOTE: GET /cart/total was removed (DESIGN-3).
-        // The total is already included in the GET /cart response payload.
+        private ActionResult<ApiResponse<T>> MapFailure<T>(ServiceResult<T> result)
+        {
+            var code = result.ErrorCode ?? "CART_ERROR";
+            var message = result.Message ?? "Cart operation failed";
+            return code switch
+            {
+                "NOT_FOUND" or "PRODUCT_NOT_FOUND" or "USER_NOT_FOUND" =>
+                    NotFound(ApiResponse<T>.Error(code, message)),
+                "INSUFFICIENT_STOCK" or "CONCURRENCY_CONFLICT" =>
+                    Conflict(ApiResponse<T>.Error(code, message)),
+                _ => BadRequest(ApiResponse<T>.Error(code, message))
+            };
+        }
     }
 }

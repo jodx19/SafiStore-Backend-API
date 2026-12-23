@@ -23,6 +23,10 @@ namespace SafiStore.Api.Data
         public DbSet<OrderItem> OrderItems => Set<OrderItem>();
         public DbSet<Review> Reviews => Set<Review>();
         public DbSet<Notification> Notifications => Set<Notification>();
+        public DbSet<ProductVariant> ProductVariants => Set<ProductVariant>();
+        public DbSet<WishlistItem> WishlistItems => Set<WishlistItem>();
+        public DbSet<UserAddress> UserAddresses => Set<UserAddress>();
+        public DbSet<Coupon> Coupons => Set<Coupon>();
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
@@ -125,15 +129,88 @@ namespace SafiStore.Api.Data
                ======================================================= */
             modelBuilder.Entity<Product>(entity =>
             {
-                // Provider-agnostic precision
                 entity.Property(p => p.Price).HasPrecision(18, 2);
                 entity.Property(p => p.Rating).HasPrecision(18, 2);
                 entity.Property(p => p.ComparePrice).HasPrecision(18, 2);
+
+                // Optimistic concurrency without a schema change: every stock update is
+                // guarded by the original Stock + UpdatedAt values.
+                entity.Property(p => p.Stock).IsConcurrencyToken();
+                entity.Property(p => p.UpdatedAt).IsConcurrencyToken();
+
+                entity.HasIndex(p => p.Sku).IsUnique().HasFilter("[Sku] IS NOT NULL");
+                entity.HasIndex(p => p.CategoryId);
+                entity.HasIndex(p => p.Price);
+
+                entity.HasMany(p => p.Variants)
+                      .WithOne(v => v.Product)
+                      .HasForeignKey(v => v.ProductId)
+                      .OnDelete(DeleteBehavior.Cascade);
+            });
+
+            modelBuilder.Entity<ProductVariant>(entity =>
+            {
+                entity.Property(v => v.Price).HasPrecision(18, 2);
+                entity.Property(v => v.Name).HasMaxLength(120).IsRequired();
+                entity.Property(v => v.Sku).HasMaxLength(64).IsRequired();
+                entity.HasIndex(v => v.Sku).IsUnique();
             });
 
             modelBuilder.Entity<Order>(entity =>
             {
                 entity.Property(o => o.TotalAmount).HasPrecision(18, 2);
+                entity.Property(o => o.SubtotalAmount).HasPrecision(18, 2);
+                entity.Property(o => o.DiscountAmount).HasPrecision(18, 2);
+                entity.Property(o => o.TaxAmount).HasPrecision(18, 2);
+                entity.Property(o => o.ShippingAmount).HasPrecision(18, 2);
+                entity.HasIndex(o => new { o.UserId, o.IdempotencyKey })
+                      .IsUnique()
+                      .HasFilter("[IdempotencyKey] IS NOT NULL");
+                entity.HasIndex(o => o.Status);
+            });
+
+            modelBuilder.Entity<Coupon>(entity =>
+            {
+                entity.Property(c => c.Code).HasMaxLength(40).IsRequired();
+                entity.Property(c => c.DiscountValue).HasPrecision(18, 2);
+                entity.Property(c => c.MinOrderAmount).HasPrecision(18, 2);
+                entity.HasIndex(c => c.Code).IsUnique();
+            });
+
+            modelBuilder.Entity<WishlistItem>(entity =>
+            {
+                entity.HasIndex(w => new { w.UserId, w.ProductId }).IsUnique();
+                entity.HasOne(w => w.User)
+                      .WithMany()
+                      .HasForeignKey(w => w.UserId)
+                      .OnDelete(DeleteBehavior.Cascade);
+                entity.HasOne(w => w.Product)
+                      .WithMany()
+                      .HasForeignKey(w => w.ProductId)
+                      .OnDelete(DeleteBehavior.Cascade);
+            });
+
+            modelBuilder.Entity<UserAddress>(entity =>
+            {
+                entity.Property(a => a.Label).HasMaxLength(40).IsRequired();
+                entity.Property(a => a.FullName).HasMaxLength(120).IsRequired();
+                entity.Property(a => a.Line1).HasMaxLength(255).IsRequired();
+                entity.Property(a => a.City).HasMaxLength(80).IsRequired();
+                entity.Property(a => a.Country).HasMaxLength(80).IsRequired();
+                entity.Property(a => a.PostalCode).HasMaxLength(20).IsRequired();
+                entity.Property(a => a.PhoneNumber).HasMaxLength(30);
+                entity.HasIndex(a => a.UserId);
+                entity.HasOne(a => a.User)
+                      .WithMany()
+                      .HasForeignKey(a => a.UserId)
+                      .OnDelete(DeleteBehavior.Cascade);
+            });
+
+            modelBuilder.Entity<Review>(entity =>
+            {
+                entity.HasIndex(r => new { r.UserId, r.ProductId }).IsUnique();
+                entity.Property(r => r.Title).HasMaxLength(200);
+                entity.Property(r => r.Comment).HasMaxLength(2000);
             });
 
             modelBuilder.Entity<OrderItem>(entity =>

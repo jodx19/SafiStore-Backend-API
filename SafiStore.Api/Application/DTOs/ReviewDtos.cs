@@ -14,6 +14,8 @@ namespace SafiStore.Api.Application.DTOs
         public int Rating { get; set; }
         public string Comment { get; set; } = string.Empty;
         public DateTime CreatedAt { get; set; }
+        /// <summary>True when the reviewer has a non-cancelled order containing this product.</summary>
+        public bool IsVerifiedPurchase { get; set; }
     }
 
     /// <summary>Public read shape for product reviews (anonymous-safe).</summary>
