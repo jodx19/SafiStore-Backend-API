@@ -1,6 +1,43 @@
-# SafiStore — Backend API
+<p align="center">
+  <img src="https://img.shields.io/badge/ASP.NET_Core_8-512BD4?style=for-the-badge&logo=dotnet&logoColor=white" alt="ASP.NET Core 8" />
+  <img src="https://img.shields.io/badge/Entity_Framework_Core-512BD4?style=for-the-badge&logo=entity-framework&logoColor=white" alt="EF Core" />
+  <img src="https://img.shields.io/badge/SQL_Server-CC2927?style=for-the-badge&logo=microsoft-sql-server&logoColor=white" alt="SQL Server" />
+  <img src="https://img.shields.io/badge/JWT_Auth-000000?style=for-the-badge&logo=json-web-tokens&logoColor=white" alt="JWT Auth" />
+  <img src="https://img.shields.io/badge/Docker-2496ED?style=for-the-badge&logo=docker&logoColor=white" alt="Docker" />
+</p>
 
-ASP.NET Core 8 Web API for the SafiStore e-commerce platform: Identity + JWT authentication, catalog with variants/SKU filters, server-side carts, transactional checkout, order lifecycle management, verified reviews, wishlist, coupons, saved addresses, admin dashboards, and a native AI storefront assistant with deterministic fallbacks.
+<h1 align="center">🛡️ SafiStore — Backend API</h1>
+
+<p align="center">
+  <strong>RESTful API for an e-commerce store: catalog, cart, orders, reviews and an admin panel</strong>
+  <br />
+  ASP.NET Core 8 · EF Core · JWT
+</p>
+
+---
+
+## 📋 Table of Contents
+
+- [Overview](#-overview)
+- [Tech Stack](#-tech-stack)
+- [Architecture](#-architecture)
+- [Authentication & Authorization](#-authentication--authorization)
+- [API Endpoints](#-api-endpoints)
+- [Database Schema](#-database-schema)
+- [Getting Started](#-getting-started)
+- [Docker Support](#-docker-support)
+- [Environment Variables](#-environment-variables)
+- [Production Checklist](#-production-checklist)
+- [Deployment](#-deployment)
+- [Security](#-security)
+
+---
+
+## 🚀 Overview
+
+SafiStore Backend is a REST API built with ASP.NET Core 8. The Angular storefront that uses it is [safistore-front-end-angular-](https://github.com/jodx19/safistore-front-end-angular-). It powers the full e-commerce lifecycle — from product browsing and cart management to order processing, reviews, and an admin panel.
+
+### Key Features
 
 > Frontend repository: `SafiiStore Front_end` (Angular 20).
 
@@ -8,21 +45,24 @@ ASP.NET Core 8 Web API for the SafiStore e-commerce platform: Identity + JWT aut
 
 ## Tech stack
 
-| Layer | Choice |
-|---|---|
-| Runtime | ASP.NET Core 8 |
-| ORM / DB | Entity Framework Core 8, SQL Server (LocalDB for dev) |
-| Identity | ASP.NET Core Identity + JWT Bearer (access + refresh tokens) |
-| Rate limiting | ASP.NET Core built-in `AddRateLimiter` (fixed-window) |
-| Docs | Swagger / OpenAPI (Development only) |
-| AI provider | OpenAI-compatible HTTP API (optional; deterministic DB fallback) |
-| Tests | xUnit + EF Core SQLite in-memory (20 tests) |
+| Layer | Technology |
+|-------|-----------|
+| **Runtime** | ASP.NET Core 8 |
+| **ORM** | Entity Framework Core 8 |
+| **Database** | SQL Server (LocalDB or a server). `docker-compose.yml` also starts a PostgreSQL 15 container and the project references the Npgsql provider, but `Program.cs` configures SQL Server |
+| **Auth** | JWT Bearer + ASP.NET Core Identity |
+| **API Docs** | Swagger / OpenAPI |
+| **Rate Limiting** | AspNetCoreRateLimit |
+| **Containerization** | Docker, Docker Compose |
+| **Deployment** | Render / Railway / Azure / Monster |
 
 ---
 
 ## Architecture
 
-```text
+A single ASP.NET Core project organised in layers (controllers, services, data access, DTOs and validators):
+
+```
 SafiStore.Api/
 ├── Application/DTOs/               # Request/response DTOs (enveloped via ApiResponse<T>)
 ├── Common/                         # Shared extensions/helpers
@@ -240,32 +280,13 @@ All routes are prefixed with `/api/v1`. Controllers also accept the unprefixed `
 
 ---
 
-## AI assistant design
+## 🔁 Continuous integration
 
-`Infrastructure/Services/Ai/SafiAiAssistantService.cs`:
+A GitHub Actions workflow (`.github/workflows/ci.yml`) restores and builds `SafiStore.Api/SafiStore.Api.sln` on .NET 8 for every push to `main` and every pull request.
 
-1. Builds a **store snapshot** from the database (non-deleted products, categories, stock/prices, store policies and permitted facts). The snapshot provider excludes user PII, order customer details, secrets, and API keys.
-2. If an OpenAI-compatible provider is configured (`AiAssistant:ApiKey` / `AiAssistant__ApiKey` / `AI_API_KEY` / `OPENAI_API_KEY`), calls `{BaseUrl}/chat/completions` with a grounded system prompt and the sanitized snapshot.
-   - HTTP `404` on the configured model triggers automatic model discovery via `GET {BaseUrl}/models`, then one retry with the discovered model (optional `FallbackModel` preference).
-   - HTTP `429`, timeouts, auth/network failures, or empty replies fall through gracefully.
-3. Otherwise (or on provider failure) answers deterministically:
-   - `source = "database"` when the reply is computed from the snapshot;
-   - `source = "guide"` for curated policy/help guidance.
-4. Every reply carries `source` (`ai` | `database` | `guide`), detected language, provider/model metadata, `grounded`, and suggested questions. Arabic messages switch the reply language automatically.
-5. Diagnostics (`AiDiagnosticsState`) tracks effective/discovered model, last source/fallback reason, duration, and call timestamp; endpoint is Admin-only.
+---
 
-Configuration (`AiAssistant` section; env vars use `AiAssistant__*`):
-
-| Key | Default | Notes |
-|---|---|---|
-| `Provider` | `OpenAI-Compatible` | Informational/provider label |
-| `BaseUrl` | `https://api.openai.com/v1` | OpenAI-compatible chat completions endpoint |
-| `Model` | `gpt-4o-mini` | Missing models are auto-discovered and retried once |
-| `FallbackModel` | — | Preferred model id during discovery |
-| `ApiKey` | — | Secret; set via env/User Secrets. Absent → deterministic fallback |
-| `TimeoutSeconds` | `20` | Provider request timeout |
-| `MaxTokens` | `500` | Response token cap |
-| `Temperature` | `0.25` | Response randomness |
+## 🧪 Getting Started
 
 ---
 
@@ -290,7 +311,12 @@ On startup the app applies pending migrations and seeds:
 
 Seeding/migration failures are logged; a DB outage does not crash the process, so `/health` can report the problem.
 
----
+The URLs below come from `launchSettings.json`. Swagger UI is enabled in all environments, so restrict or disable it if you expose the API publicly.
+
+The API will be available at:
+- **HTTPS**: `https://localhost:7111`
+- **HTTP**: `http://localhost:5084`
+- **Swagger**: `https://localhost:7111/swagger`
 
 ## Getting started
 
@@ -300,15 +326,13 @@ Seeding/migration failures are logged; a DB outage does not crash the process, s
 - SQL Server (LocalDB or full instance) for running the API
 - `dotnet-ef` local tool (version 10.0.3 in `.config/dotnet-tools.json`)
 
-### Local setup
+### Default admin account
 
-```powershell
-# From the repository root (SafiStore-Backend-API)
-cd SafiStore.Api
+On first start the database seeder creates an `admin@safistore.com` account with the Admin role (see `SafiStore.Api/Data/DbSeeder.cs`). Change its password immediately after the first login, and do not run a public instance with the seeded password.
 
-# Restore tool + packages
-dotnet tool restore
-dotnet restore
+-------|-------|
+| **Email** | `admin@safistore.com` |
+| **Password** | `Admin@123` |
 
 # Optional but recommended: store secrets with User Secrets
 dotnet user-secrets set "JwtSettings:SecretKey" "<random 48+ char secret>"
@@ -371,24 +395,20 @@ dotnet test SafiStore.Api/SafiStore.Api.sln
 
 ## Production checklist
 
-- Set `ASPNETCORE_ENVIRONMENT=Production`.
-- Provide `ConnectionStrings__DefaultConnection` and a long random `JwtSettings__SecretKey` (or `JWT_SECRET`). Production fails fast if the JWT key is absent or shorter than 32 characters.
-- Configure `Cors__AllowedOrigins__*` for the real frontend domain; do not use wildcards with credentials.
-- Configure `SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD` only for initial provisioning, then remove them from runtime config.
-- Optionally configure `AiAssistant__ApiKey` (or `OPENAI_API_KEY`); without a key the assistant still works with deterministic DB/guide answers.
-- Keep Swagger disabled in production (it is Development-only in `Program.cs`).
-- Ensure migrations are applied (startup runs `MigrateAsync`, or apply via CI/CD).
-- Put the API behind HTTPS/reverse proxy and review log retention (logs are sanitized and never include tokens, passwords, or reset links).
+- **JWT Validation**: HS256 signing, issuer/audience validation, zero clock skew
+- **Password Policy**: Min 8 chars, requires uppercase, digit, and special character
+- **Rate Limiting**: 100 req/min general, 5 req/min on auth endpoints
+- **CORS**: Restricted to specific origins
+- **Error Handling**: Production errors never expose stack traces
+- **SQL Injection**: EF Core parameterized queries
+- **Security headers**: added by `SecurityHeadersMiddleware`
+- **Soft Deletes**: Products use `IsDeleted` flag instead of hard deletion
 
 ---
 
 ## Known limitations / follow-ups
 
-- Password-reset email delivery is not implemented: `/auth/forgot-password` returns a neutral response and generates a token in-process without sending or logging it. Wire an email provider before relying on self-service reset.
-- No online card payment gateway is connected; only `cod` and `card_on_delivery` are supported.
-- Legacy `ResponseFormattingMiddleware` / `ErrorHandlingMiddleware` files still exist alongside the newer exception/ProblemDetails handling and `ApiResponseResultFilter`; they can be retired in a cleanup pass.
-- SQL Server is required to run the API against the configured provider; tests run on SQLite in-memory.
-- AI answers depend on external provider availability; deterministic fallback keeps the assistant functional during outages.
+No license file is included in this repository yet.
 
 ---
 
