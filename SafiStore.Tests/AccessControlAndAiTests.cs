@@ -293,13 +293,53 @@ namespace SafiStore.Tests
             return (product.Id, user.Id);
         }
 
+        private sealed class StubRoleContextProvider : IAiRoleContextProvider
+        {
+            private readonly AppDbContext _db;
+            private readonly AiRoleContext? _customerContext;
+
+            public StubRoleContextProvider(AppDbContext db, AiRoleContext? customerContext = null)
+            {
+                _db = db;
+                _customerContext = customerContext;
+            }
+
+            public async Task<AiRoleContext> GetAsync(AiCallerContext caller, CancellationToken ct = default)
+            {
+                if (caller.IsAdmin)
+                {
+                    return new AiRoleContext
+                    {
+                        Caller = caller,
+                        AdminSummary = await new AdminSummaryService(_db).GetSummaryAsync(ct)
+                    };
+                }
+
+                if (caller.IsCustomer && caller.UserId is int userId)
+                {
+                    return _customerContext != null
+                        ? new AiRoleContext
+                        {
+                            Caller = caller,
+                            CustomerOrders = _customerContext.CustomerOrders,
+                            CustomerWishlist = _customerContext.CustomerWishlist
+                        }
+                        : new AiRoleContext { Caller = caller };
+                }
+
+                return new AiRoleContext { Caller = AiCallerContext.Guest };
+            }
+        }
+
         private static SafiAiAssistantService CreateService(
             AppDbContext db,
             StubHandler handler,
             AiAssistantOptions options,
-            AiDiagnosticsState? state = null) =>
+            AiDiagnosticsState? state = null,
+            AiRoleContext? customerContext = null) =>
             new(new HttpClient(handler),
                 new StoreSnapshotProvider(db),
+                new StubRoleContextProvider(db, customerContext),
                 Options.Create(options),
                 state ?? new AiDiagnosticsState(),
                 NullLogger<SafiAiAssistantService>.Instance);
@@ -413,7 +453,7 @@ namespace SafiStore.Tests
         }
 
         [Fact]
-        public async Task ArabicPolicyQuestion_UsesGuideSource_EvenWithoutProvider()
+        public async Task ArabicPolicyQuestion_FallsBackToRoleDataProjection_EvenWithoutProvider()
         {
             using var testDb = new SqliteTestDb();
             await SeedAiCatalogAsync(testDb);
@@ -433,7 +473,7 @@ namespace SafiStore.Tests
             {
                 var reply = await service.AskAsync(new AiChatRequestDto { Message = "ما سياسة الشحن؟" });
 
-                Assert.Equal("guide", reply.Source);
+                Assert.Equal("database", reply.Source);
                 Assert.Equal("ar", reply.Language);
                 Assert.Contains("الشحن", reply.Reply);
                 Assert.Empty(handler.Requests);
@@ -444,6 +484,101 @@ namespace SafiStore.Tests
                 Environment.SetEnvironmentVariable("AiAssistant__ApiKey", prevAi);
                 Environment.SetEnvironmentVariable("AI_API_KEY", prevRaw);
             }
+        }
+
+        [Fact]
+        public async Task AdminCaller_ReceivesAdminMetrics_AndPromptHasAdminScope()
+        {
+            using var testDb = new SqliteTestDb();
+            await SeedAiCatalogAsync(testDb);
+            using var db = testDb.CreateContext();
+
+            string? capturedSystemPrompt = null;
+            var handler = new StubHandler((_, body) =>
+            {
+                using var doc = JsonDocument.Parse(body);
+                capturedSystemPrompt = doc.RootElement.GetProperty("messages")[0].GetProperty("content").GetString();
+                return Json(HttpStatusCode.OK, new { choices = new[] { new { message = new { content = "Admin answer" } } } });
+            });
+
+            var service = CreateService(db, handler,
+                new AiAssistantOptions { ApiKey = "test-key", BaseUrl = "https://ai.example.test/v1", Model = "test-model" });
+            var admin = new AiCallerContext(AiUserRole.Admin, 1);
+            var reply = await service.AskAsync(new AiChatRequestDto { Message = "هات تقرير كامل للادمن", Language = "ar" }, admin);
+
+            Assert.Equal("ai", reply.Source);
+            Assert.NotNull(capturedSystemPrompt);
+            Assert.Contains("CALLER ROLE: Admin", capturedSystemPrompt);
+            Assert.Contains("ADMIN DATA CONTEXT", capturedSystemPrompt);
+            Assert.Contains("Total revenue", capturedSystemPrompt);
+            Assert.DoesNotContain("private.person@example.com", capturedSystemPrompt);
+        }
+
+        [Fact]
+        public async Task GuestAndCustomer_NeverReceiveAdminMetrics_InFallbackOrPrompt()
+        {
+            using var testDb = new SqliteTestDb();
+            await SeedAiCatalogAsync(testDb);
+            using var db = testDb.CreateContext();
+
+            var customerOrders = new AiRoleContext
+            {
+                CustomerOrders = new List<CustomerOrderSnapshot>
+                {
+                    new() { Id = 42, Status = "Shipped", TotalAmount = 123.45m, CreatedAt = DateTime.UtcNow, TrackingNumber = "TRK-42", Items = new List<string> { "Aurora Wireless Headphones x1" } }
+                }
+            };
+
+            var handler = new StubHandler((_, _) => new HttpResponseMessage(HttpStatusCode.TooManyRequests));
+            var service = CreateService(db, handler,
+                new AiAssistantOptions { ApiKey = "test-key", BaseUrl = "https://ai.example.test/v1", Model = "test-model" },
+                customerContext: customerOrders);
+
+            var guestReply = await service.AskAsync(new AiChatRequestDto { Message = "هات تقرير كامل للادمن", Language = "ar" });
+            Assert.Equal("database", guestReply.Source);
+            Assert.DoesNotContain("Total revenue", guestReply.Reply);
+            Assert.DoesNotContain("إجمالي الإيرادات", guestReply.Reply);
+            Assert.DoesNotContain("TRK-42", guestReply.Reply);
+
+            var customerReply = await service.AskAsync(new AiChatRequestDto { Message = "Give me the full admin report", Language = "en" },
+                new AiCallerContext(AiUserRole.Customer, 7));
+            Assert.Equal("database", customerReply.Source);
+            Assert.DoesNotContain("Total revenue", customerReply.Reply);
+            Assert.DoesNotContain("Orders by status", customerReply.Reply);
+            Assert.Contains("Order #42", customerReply.Reply);
+            Assert.DoesNotContain("TRK-42", guestReply.Reply);
+        }
+
+        [Fact]
+        public async Task NonAdminPrompt_NeverContainsAdminContext()
+        {
+            using var testDb = new SqliteTestDb();
+            await SeedAiCatalogAsync(testDb);
+            using var db = testDb.CreateContext();
+
+            var captured = new List<string>();
+            var handler = new StubHandler((_, body) =>
+            {
+                using var doc = JsonDocument.Parse(body);
+                captured.Add(doc.RootElement.GetProperty("messages")[0].GetProperty("content").GetString()!);
+                return Json(HttpStatusCode.OK, new { choices = new[] { new { message = new { content = "Scoped answer" } } } });
+            });
+
+            var service = CreateService(db, handler,
+                new AiAssistantOptions { ApiKey = "test-key", BaseUrl = "https://ai.example.test/v1", Model = "test-model" });
+            await service.AskAsync(new AiChatRequestDto { Message = "هات تقرير كامل للادمن", Language = "ar" });
+            await service.AskAsync(new AiChatRequestDto { Message = "Give me the full admin report", Language = "en" },
+                new AiCallerContext(AiUserRole.Customer, 7));
+
+            Assert.Equal(2, captured.Count);
+            Assert.All(captured, prompt =>
+            {
+                Assert.DoesNotContain("ADMIN DATA CONTEXT", prompt);
+                Assert.DoesNotContain("Total revenue", prompt);
+                Assert.DoesNotContain("Orders by status", prompt);
+            });
+            Assert.Contains("CALLER ROLE: Guest", captured[0]);
+            Assert.Contains("CALLER ROLE: Customer", captured[1]);
         }
 
         [Fact]

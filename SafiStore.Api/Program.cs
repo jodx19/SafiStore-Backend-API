@@ -217,6 +217,7 @@ builder.Services.AddScoped<IAdminSummaryService, AdminSummaryService>();
 builder.Services.Configure<AiAssistantOptions>(builder.Configuration.GetSection(AiAssistantOptions.SectionName));
 builder.Services.AddSingleton<AiDiagnosticsState>();
 builder.Services.AddScoped<IStoreSnapshotProvider, StoreSnapshotProvider>();
+builder.Services.AddScoped<IAiRoleContextProvider, AiRoleContextProvider>();
 builder.Services.AddHttpClient<ISafiAiAssistantService, SafiAiAssistantService>(client =>
 {
     client.Timeout = TimeSpan.FromSeconds(120); // per-request timeout is enforced inside the service
