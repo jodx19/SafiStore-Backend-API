@@ -1,380 +1,397 @@
-<p align="center">
-  <img src="https://img.shields.io/badge/ASP.NET_Core_8-512BD4?style=for-the-badge&logo=dotnet&logoColor=white" alt="ASP.NET Core 8" />
-  <img src="https://img.shields.io/badge/Entity_Framework_Core-512BD4?style=for-the-badge&logo=entity-framework&logoColor=white" alt="EF Core" />
-  <img src="https://img.shields.io/badge/SQL_Server-CC2927?style=for-the-badge&logo=microsoft-sql-server&logoColor=white" alt="SQL Server" />
-  <img src="https://img.shields.io/badge/JWT_Auth-000000?style=for-the-badge&logo=json-web-tokens&logoColor=white" alt="JWT Auth" />
-  <img src="https://img.shields.io/badge/Docker-2496ED?style=for-the-badge&logo=docker&logoColor=white" alt="Docker" />
-</p>
+# SafiStore — Backend API
 
-<h1 align="center">🛡️ SafiStore — Backend API</h1>
+ASP.NET Core 8 Web API for the SafiStore e-commerce platform: Identity + JWT authentication, catalog with variants/SKU filters, server-side carts, transactional checkout, order lifecycle management, verified reviews, wishlist, coupons, saved addresses, admin dashboards, and a native AI storefront assistant with deterministic fallbacks.
 
-<p align="center">
-  <strong>Production-ready RESTful API powering a modern e-commerce platform</strong>
-  <br />
-  Secure · Scalable · Clean Architecture
-</p>
+> Frontend repository: `SafiiStore Front_end` (Angular 20).
 
 ---
 
-## 📋 Table of Contents
+## Tech stack
 
-- [Overview](#-overview)
-- [Tech Stack](#-tech-stack)
-- [Architecture](#-architecture)
-- [Authentication & Authorization](#-authentication--authorization)
-- [API Endpoints](#-api-endpoints)
-- [Database Schema](#-database-schema)
-- [Getting Started](#-getting-started)
-- [Docker Support](#-docker-support)
-- [Environment Variables](#-environment-variables)
-- [Production Checklist](#-production-checklist)
-- [Deployment](#-deployment)
-- [Security](#-security)
+| Layer | Choice |
+|---|---|
+| Runtime | ASP.NET Core 8 |
+| ORM / DB | Entity Framework Core 8, SQL Server (LocalDB for dev) |
+| Identity | ASP.NET Core Identity + JWT Bearer (access + refresh tokens) |
+| Rate limiting | ASP.NET Core built-in `AddRateLimiter` (fixed-window) |
+| Docs | Swagger / OpenAPI (Development only) |
+| AI provider | OpenAI-compatible HTTP API (optional; deterministic DB fallback) |
+| Tests | xUnit + EF Core SQLite in-memory (20 tests) |
 
 ---
 
-## 🚀 Overview
+## Architecture
 
-SafiStore Backend is a **production-hardened** REST API built with ASP.NET Core 8. It powers the full e-commerce lifecycle — from product browsing and cart management to order processing, reviews, and an admin panel.
-
-### Key Features
-
-| Feature | Description |
-|---------|-------------|
-| 🔐 **JWT Auth** | Access + Refresh tokens with automatic expiry handling |
-| 👥 **Role-Based Access** | Admin / Customer roles with `[Authorize]` filters |
-| 🛍️ **Product Management** | CRUD with pagination, search, category filtering |
-| 🛒 **Cart System** | Add/update/remove items with quantity validation |
-| 📦 **Order Processing** | Transactional order creation with stock deduction |
-| ⭐ **Reviews** | Purchase-verified reviews with ratings |
-| 🛡️ **Rate Limiting** | 100 req/min general, 5 req/min on auth endpoints |
-| 📊 **Health Checks** | Database connectivity monitoring |
-| 🐳 **Docker Support** | Multi-stage build ready |
-
----
-
-## 🛠 Tech Stack
-
-| Layer | Technology |
-|-------|-----------|
-| **Runtime** | ASP.NET Core 8 |
-| **ORM** | Entity Framework Core 8 |
-| **Database** | SQL Server (localdb / production) |
-| **Auth** | JWT Bearer + ASP.NET Core Identity |
-| **API Docs** | Swagger / OpenAPI |
-| **Rate Limiting** | AspNetCoreRateLimit |
-| **Containerization** | Docker, Docker Compose |
-| **Deployment** | Render / Railway / Azure / Monster |
-
----
-
-## 🏗 Architecture
-
-The project follows **Clean Architecture** principles with clear separation of concerns:
-
-```
+```text
 SafiStore.Api/
-├── Application/           # DTOs, Validators, Mappings
-│   ├── DTOs/             # Request/Response data transfer objects
-│   └── Validators/       # FluentValidation rules
-├── Common/               # Shared utilities & extensions
-├── Controllers/          # API endpoints
-│   ├── AuthController    # Registration, login, profile
-│   ├── ProductsController# Product CRUD + categories
-│   ├── CartController    # Cart management
-│   ├── OrdersController  # Order placement & history
-│   ├── ReviewsController # Product reviews
-│   └── AdminController   # Admin operations
-├── Data/                 # DbContext, Migrations, DbSeeder
-├── Filters/              # Action filters
-├── Infrastructure/       # Business logic services
-│   └── Services/         # JwtService, ProductService, CartService,
-│                         # OrderService, ReviewService, UserService
-├── Middleware/           # Custom middleware pipeline
-├── Models/               # Domain entities
-│   └── Domain/           # Product, Order, Cart, Review, etc.
-└── Program.cs            # App startup & DI configuration
+├── Application/DTOs/               # Request/response DTOs (enveloped via ApiResponse<T>)
+├── Common/                         # Shared extensions/helpers
+├── Controllers/
+│   ├── AuthController              # /api/v1/auth
+│   ├── ProductsController          # /api/v1/products
+│   ├── CartController              # /api/v1/cart
+│   ├── OrdersController            # /api/v1/orders
+│   ├── ReviewsController           # /api/v1/reviews
+│   ├── WishlistController          # /api/v1/wishlist
+│   ├── AddressesController         # /api/v1/addresses
+│   ├── CouponsController           # /api/v1/coupons
+│   ├── NotificationsController     # /api/v1/notifications
+│   ├── AdminController             # /api/v1/admin (Admin role)
+│   └── AiController                # /api/v1/ai (chat public, diagnostics Admin)
+├── Data/
+│   ├── AppDbContext.cs
+│   ├── DbSeeder.cs                 # Roles, catalog, coupons, optional admin
+│   └── Migrations/
+├── Filters/                        # ApiResponseResultFilter (consistent envelope)
+├── Infrastructure/
+│   ├── Exceptions/                 # Domain/application exceptions
+│   └── Services/                   # Jwt, Product, Cart, Order, Review, Coupon,
+│                                   # Wishlist, Address, Notification, AdminSummary
+│       └── Ai/                     # AiAssistantOptions, SafiAiAssistantService,
+│                                   # StoreSnapshotProvider, diagnostics state
+├── Middleware/
+├── Models/Domain/                  # Product, ProductVariant, Order, OrderStatuses,
+│                                   # PricingRules, Coupon, UserAddress, WishlistItem, ...
+├── Properties/launchSettings.json  # Dev HTTP http://localhost:5084
+├── Program.cs
+└── .env.example
+
+../SafiStore.Tests/                 # xUnit integration/unit tests (SQLite in-memory)
 ```
 
-### Design Principles
+### Design notes
 
-- **Separation of Concerns** — Each layer has a single responsibility
-- **Strongly Typed DTOs** — No raw `IQueryable` exposure
-- **Fail-Fast Security** — Startup validation of JWT secret length
-- **Consistent Responses** — Unified `ApiResponse<T>` envelope
-- **Transaction Safety** — Order creation uses DB transactions
+- **Consistent envelopes**: successful controller actions return `ApiResponse<T>` `{ success, data, message?, timestamp }`; failures use `{ success:false, error:{ code, message, errors? } }` or `ProblemDetails` for framework validation. Auth endpoints intentionally keep the flat `AuthResponse` shape (`success`, `message`, `accessToken`, `refreshToken`, `accessTokenExpiry`, `user?`, `errors`). `/auth/me` returns `UserDto` with `roles: string[]`.
+- **Pricing rules are server-side**: `PricingRules` in `Models/Domain/OrderStatuses.cs` — 10% tax applied after discount, `$10` standard shipping, `$15` express shipping, 2-decimal rounding, empty cart totals 0. The Angular cart mirrors this only for display.
+- **Checkout is transactional**: order creation uses EF Core execution strategies + a transaction, checks stock, snapshots prices into order lines, deducts stock, clears the cart, and records the idempotency key. Retries with the same key do not create duplicate orders. Stock concurrency conflicts return a conflict error instead of overselling.
+- **Order lifecycle**: `Pending → Processing → Shipped → Delivered`, with `Cancelled` reachable from `Pending`/`Processing`. `Delivered` and `Cancelled` are terminal. Customers may cancel their own orders only while `Pending` or `Processing`. Transitions are validated in `OrderStatuses` and enforced by the services.
+- **Ownership checks**: orders, addresses, cart items, wishlist rows, and reviews are scoped to the authenticated user; admins can read/update across users where required by admin endpoints.
+- **Reviews**: only customers who purchased the product can submit a review; the verified-purchase flag is computed from real order history.
+- **Secrets**: no production secrets are committed. JWT and AI keys come from environment variables / User Secrets; seed admin credentials come only from environment variables.
 
 ---
 
-## 🔐 Authentication & Authorization
+## Authentication & authorization
 
-### Flow
-
+```text
+POST /api/v1/auth/register | /login
+        ↓
+AuthResponse: accessToken (60 min) + refreshToken (7 days) + user
+        ↓
+Authorization: Bearer <accessToken> on protected endpoints
+        ↓
+POST /api/v1/auth/refresh { accessToken, refreshToken } → new token pair
+        ↓
+Logout / password reset revokes the stored refresh token
 ```
-Register / Login
-      ↓
-JWT Access Token (60 min) + Refresh Token (7 days)
-      ↓
-[Authorize] endpoints extract claims from Bearer token
-      ↓
-Role-based access via ClaimTypes.Role
-```
 
-### Implementation
-
-- **JWT Generation**: `JwtService.GenerateAccessToken()` adds `ClaimTypes.NameIdentifier`, `ClaimTypes.Email`, `ClaimTypes.Role`
-- **Token Refresh**: `POST /api/v1/auth/refresh` validates expired token and issues new pair
-- **Role Sync**: `Users.Role` string is synced with ASP.NET Identity roles on registration/login
-- **Security**: Clock skew is zeroed; expired tokens receive `Token-Expired` header
-
-### Environment Variables
-
-| Variable | Required | Description |
-|----------|----------|-------------|
-| `JwtSettings:SecretKey` | ✅ | JWT signing key (min 32 chars) |
-| `JWT_SECRET` | ✅ | Alternative env var for JWT secret |
-| `ConnectionStrings:DefaultConnection` | ✅ | SQL Server connection string |
+- JWT claims: `NameIdentifier` (user id), `Email`, `Name`, `Role` (`ClaimTypes.Role`), `jti`, `iat`. Roles are `Admin`, `Customer` (and `Vendor` exists in seeding for future use).
+- On authentication failure for an expired token, the API adds the `Token-Expired: true` header; invalid tokens get `401`.
+- Passwords are hashed by ASP.NET Identity; policy requires uppercase, digit, special char, and minimum length 8.
+- Refresh tokens are stored on the user and rotated on refresh; logout clears them; password reset/change revokes them.
+- JWT secret precedence: `JwtSettings:SecretKey` → `JwtSettings__SecretKey` env → `JWT_SECRET` env. In Development, if missing/short a random ephemeral key is generated with a warning (sessions reset on restart); in Production the app fails fast.
+- **No default admin account is seeded.** Set `SEED_ADMIN_EMAIL` and `SEED_ADMIN_PASSWORD` (optionally `SEED_ADMIN_FIRST_NAME`, `SEED_ADMIN_LAST_NAME`) before first run to create the initial administrator. Never commit those values.
 
 ---
 
-## 📡 API Endpoints
+## Role matrix
 
-### Authentication `/api/v1/auth`
+| Capability | Public | Customer | Admin |
+|---|---|---|---|
+| Browse catalog, categories, product detail | ✅ | ✅ | ✅ |
+| Read product reviews and rating summaries | ✅ | ✅ | ✅ |
+| AI assistant chat (`POST /api/v1/ai/chat`) | ✅ (rate limited) | ✅ | ✅ |
+| Register / login / refresh / forgot / reset password | ✅ | — | — |
+| Cart, checkout, own orders, cancel own Pending/Processing order | — | ✅ | ✅ |
+| Wishlist, address book, coupon validation, notifications | — | ✅ | ✅ |
+| Submit/update/delete own review (verified purchase) | — | ✅ | ✅ |
+| Create/update/delete products | — | — | ✅ |
+| Admin summary, low-stock inventory | — | — | ✅ |
+| All orders list, status transitions, admin cancel | — | — | ✅ |
+| Users list, create admin, delete user (with self/last-admin safeguards) | — | — | ✅ |
+| Coupon management (`/api/v1/admin/coupons`) | — | — | ✅ |
+| AI diagnostics (`GET /api/v1/ai/diagnostics`) | — | — | ✅ |
+
+Public product/review reads and AI chat are marked `[AllowAnonymous]`. `ReviewsController` is authenticated by default with `[AllowAnonymous]` only on the product read/summary actions.
+
+---
+
+## API endpoints
+
+All routes are prefixed with `/api/v1`. Controllers also accept the unprefixed `/api/ai` alias for AI chat.
+
+### Auth `/api/v1/auth`
 
 | Method | Endpoint | Auth | Description |
-|--------|----------|------|-------------|
-| `POST` | `/register` | — | Register new customer |
-| `POST` | `/login` | — | Login, returns JWT + refresh token |
-| `POST` | `/refresh` | — | Refresh expired access token |
-| `POST` | `/logout` | ✅ | Invalidate refresh token |
-| `GET` | `/me` | ✅ | Get current user profile |
-| `POST` | `/forgot-password` | — | Generate password reset token |
-| `POST` | `/reset-password` | — | Reset password with token |
-| `POST` | `/change-password` | ✅ | Change password (requires current) |
-| `PUT` | `/profile` | ✅ | Update profile fields |
+|---|---|---|---|
+| POST | `/register` | — | Register a customer; returns tokens |
+| POST | `/login` | — | Login; returns tokens and user |
+| POST | `/refresh` | — | Rotate access/refresh tokens |
+| POST | `/logout` | Bearer | Revoke refresh token |
+| GET | `/me` | Bearer | Current user (`UserDto` incl. `roles[]`) |
+| POST | `/forgot-password` | — | Neutral response; token generated in-process (no email delivery yet) |
+| POST | `/reset-password` | — | Reset with identity token; revokes refresh tokens |
+| POST | `/change-password` | Bearer | Change password with current password |
+| PUT | `/profile` | Bearer | Update first/last name / avatar URL |
 
 ### Products `/api/v1/products`
 
 | Method | Endpoint | Auth | Description |
-|--------|----------|------|-------------|
-| `GET` | `/` | — | List products (pagination, search, category) |
-| `GET` | `/{id}` | — | Get product by ID |
-| `GET` | `/categories` | — | List all categories |
-| `POST` | `/` | Admin | Create product |
-| `PUT` | `/{id}` | Admin | Update product |
-| `DELETE` | `/{id}` | Admin | Soft-delete product |
+|---|---|---|---|
+| GET | `/` | — | Paged list: `page`, `pageSize`, `category`, `search`, `brand`, `minPrice`, `maxPrice`, `inStock`, `sort` (`featured`, `price-low`, `price-high`, `rating`, `newest`, `title`) |
+| GET | `/{id}` | — | Product detail incl. variants |
+| GET | `/categories` | — | Categories |
+| POST | `/` | Admin | Create product (title, description, price, stock, category, SKU, brand, compare price, images, variants) |
+| PUT | `/{id}` | Admin | Update product |
+| DELETE | `/{id}` | Admin | Soft-delete/remove product |
 
-### Cart `/api/v1/cart`
+### Cart `/api/v1/cart` (Bearer)
 
-| Method | Endpoint | Auth | Description |
-|--------|----------|------|-------------|
-| `GET` | `/` | ✅ | Get user's cart with items |
-| `POST` | `/items` | ✅ | Add item to cart |
-| `PUT` | `/items/{id}` | ✅ | Update item quantity |
-| `DELETE` | `/items/{id}` | ✅ | Remove item from cart |
-| `DELETE` | `/` | ✅ | Clear entire cart |
+| Method | Endpoint | Description |
+|---|---|---|
+| GET | `/` | Server cart with items and totals |
+| POST | `/items` | Add item `{ productId, quantity }` |
+| PUT | `/items/{cartItemId}` | Update quantity (stock validated) |
+| DELETE | `/items/{cartItemId}` | Remove item |
+| DELETE | `/` | Clear cart |
 
-### Orders `/api/v1/orders`
+### Orders `/api/v1/orders` (Bearer)
 
-| Method | Endpoint | Auth | Description |
-|--------|----------|------|-------------|
-| `POST` | `/` | ✅ | Create order from cart (transactional) |
-| `GET` | `/{id}` | ✅ | Get order by ID (owner or admin) |
-| `GET` | `/` | ✅ | List user's orders |
+| Method | Endpoint | Description |
+|---|---|---|
+| POST | `/` | Transactional checkout from cart (`shippingAddress`, `city`, `country`, `postalCode`, `paymentMethod`, `shippingMethod`, optional `couponCode`, `idempotencyKey`) |
+| GET | `/` | Current user's orders |
+| GET | `/{id}` | Own order (or any order for Admin) |
+| POST | `/{id}/cancel` | Cancel own order while Pending/Processing |
 
 ### Reviews `/api/v1/reviews`
 
 | Method | Endpoint | Auth | Description |
-|--------|----------|------|-------------|
-| `GET` | `/product/{productId}` | — | Get product reviews (paginated) |
-| `GET` | `/product/{productId}/summary` | — | Get average rating + count |
-| `GET` | `/my-reviews` | ✅ | Get current user's reviews |
-| `POST` | `/` | ✅ | Add review (purchase verified) |
-| `PUT` | `/{id}` | ✅ | Update own review |
-| `DELETE` | `/{id}` | ✅ | Delete own review |
+|---|---|---|---|
+| GET | `/product/{productId}` | Public | Paged reviews |
+| GET | `/product/{productId}/summary` | Public | Average rating + count |
+| POST | `/` | Bearer | Add review (verified purchase required) |
+| PUT | `/{reviewId}` | Bearer | Update own review |
+| DELETE | `/{reviewId}` | Bearer | Delete own review |
+| GET | `/my-reviews` | Bearer | Current user's reviews |
 
-### Admin `/api/v1/admin`
-
-| Method | Endpoint | Auth | Description |
-|--------|----------|------|-------------|
-| `GET` | `/orders` | Admin | List all orders (paginated) |
-| `PUT` | `/orders/{id}/status` | Admin | Update order status |
-| `POST` | `/orders/{id}/cancel` | Admin | Cancel order (restores stock) |
-| `GET` | `/users` | Admin | List all users (paginated) |
-| `DELETE` | `/users/{id}` | Admin | Delete user (checks constraints) |
-| `POST` | `/users` | Admin | Create new admin user |
-
-### Health & Utility
+### Wishlist `/api/v1/wishlist` (Bearer)
 
 | Method | Endpoint | Description |
-|--------|----------|-------------|
-| `GET` | `/health` | Health check with DB context status |
-| `GET` | `/ping` | Simple alive check |
-| `GET` | `/swagger` | Swagger UI |
+|---|---|---|
+| GET | `/` | List wishlist items |
+| POST | `/{productId}` | Add product |
+| DELETE | `/{productId}` | Remove product |
+
+### Addresses `/api/v1/addresses` (Bearer)
+
+| Method | Endpoint | Description |
+|---|---|---|
+| GET | `/` | List saved addresses |
+| POST | `/` | Create address |
+| PUT | `/{id}` | Update own address |
+| DELETE | `/{id}` | Delete own address |
+| POST | `/{id}/default` | Mark address as default |
+
+### Coupons `/api/v1/coupons` (Bearer)
+
+| Method | Endpoint | Description |
+|---|---|---|
+| POST | `/validate` | Validate `{ code, subtotal }` and return discount details |
+
+### Notifications `/api/v1/notifications` (Bearer)
+
+| Method | Endpoint | Description |
+|---|---|---|
+| GET | `/` | List notifications |
+| POST | `/{id}/read` | Mark one read |
+| POST | `/read-all` | Mark all read |
+
+### Admin `/api/v1/admin` (Admin role)
+
+| Method | Endpoint | Description |
+|---|---|---|
+| GET | `/summary` | Dashboard KPIs, status breakdown, recent orders, revenue series, top/low-stock products |
+| GET | `/inventory/low-stock?threshold=10` | Low-stock products |
+| GET | `/orders?page=&pageSize=&status=` | All orders, server-paginated, optional status filter |
+| PUT | `/orders/{id}/status` | Transition status (`Pending`, `Processing`, `Shipped`, `Delivered`, `Cancelled`) with `INVALID_STATUS` / `INVALID_TRANSITION` errors |
+| POST | `/orders/{id}/cancel` | Admin cancel (restores stock) |
+| GET | `/users?page=&pageSize=` | Paged users with roles |
+| POST | `/users` | Create admin user `{ email, password, firstName, lastName }` |
+| DELETE | `/users/{id}` | Delete user (blocks self-delete and unsafe removals) |
+| GET | `/coupons` | List coupons |
+| POST | `/coupons` | Create coupon |
+| DELETE | `/coupons/{id}` | Delete coupon |
+
+### AI `/api/v1/ai` (alias `/api/ai`)
+
+| Method | Endpoint | Auth | Description |
+|---|---|---|---|
+| POST | `/chat` | Public, rate limited `ai-chat` | `{ message, language? }` → `{ reply, source, language, provider, model, grounded, timestamp, suggestedQuestions }` |
+| GET | `/diagnostics` | Admin | Provider/model discovery state, last source/fallback reason/timing. Never returns API keys or PII |
+
+### Health
+
+| Method | Endpoint | Description |
+|---|---|---|
+| GET | `/health` | DB-backed health check |
+| GET | `/ping` | Liveness probe |
+| GET | `/swagger` | Swagger UI (Development only) |
 
 ---
 
-## 🗄 Database Schema
+## AI assistant design
 
-```
-Users ──┬── Orders ── OrderItems ── Product
-        │                          
-        └── Reviews ─────────────── Product
-        └── Cart ─── CartItems ─── Product
+`Infrastructure/Services/Ai/SafiAiAssistantService.cs`:
 
-Category ── Products
-```
+1. Builds a **store snapshot** from the database (non-deleted products, categories, stock/prices, store policies and permitted facts). The snapshot provider excludes user PII, order customer details, secrets, and API keys.
+2. If an OpenAI-compatible provider is configured (`AiAssistant:ApiKey` / `AiAssistant__ApiKey` / `AI_API_KEY` / `OPENAI_API_KEY`), calls `{BaseUrl}/chat/completions` with a grounded system prompt and the sanitized snapshot.
+   - HTTP `404` on the configured model triggers automatic model discovery via `GET {BaseUrl}/models`, then one retry with the discovered model (optional `FallbackModel` preference).
+   - HTTP `429`, timeouts, auth/network failures, or empty replies fall through gracefully.
+3. Otherwise (or on provider failure) answers deterministically:
+   - `source = "database"` when the reply is computed from the snapshot;
+   - `source = "guide"` for curated policy/help guidance.
+4. Every reply carries `source` (`ai` | `database` | `guide`), detected language, provider/model metadata, `grounded`, and suggested questions. Arabic messages switch the reply language automatically.
+5. Diagnostics (`AiDiagnosticsState`) tracks effective/discovered model, last source/fallback reason, duration, and call timestamp; endpoint is Admin-only.
 
-### Key Entities
+Configuration (`AiAssistant` section; env vars use `AiAssistant__*`):
 
-| Entity | Table | Key Relationships |
-|--------|-------|-------------------|
-| `ApplicationUser` | `Users` | HasMany Orders, Reviews |
-| `Product` | `Products` | BelongsTo Category, HasMany Reviews |
-| `Order` | `Orders` | BelongsTo User, HasMany OrderItems |
-| `OrderItem` | `OrderItems` | BelongsTo Order, BelongsTo Product |
-| `Cart` | `Carts` | BelongsTo User, HasMany CartItems |
-| `CartItem` | `CartItems` | BelongsTo Cart, BelongsTo Product |
-| `Review` | `Reviews` | BelongsTo Product, BelongsTo User |
+| Key | Default | Notes |
+|---|---|---|
+| `Provider` | `OpenAI-Compatible` | Informational/provider label |
+| `BaseUrl` | `https://api.openai.com/v1` | OpenAI-compatible chat completions endpoint |
+| `Model` | `gpt-4o-mini` | Missing models are auto-discovered and retried once |
+| `FallbackModel` | — | Preferred model id during discovery |
+| `ApiKey` | — | Secret; set via env/User Secrets. Absent → deterministic fallback |
+| `TimeoutSeconds` | `20` | Provider request timeout |
+| `MaxTokens` | `500` | Response token cap |
+| `Temperature` | `0.25` | Response randomness |
 
 ---
 
-## 🧪 Getting Started
+## Rate limiting and CORS
+
+- `auth` policy: 10 requests/minute per client IP (applied to `AuthController`).
+- `ai-chat` policy: 20 requests/minute per client IP (applied to AI chat).
+- Rejected requests return `429` with a JSON envelope and `RATE_LIMITED` code.
+- CORS policy `SafiStorePolicy` allows only explicit origins from `Cors:AllowedOrigins` (dev: `http://localhost:4200`, `https://safistore.vercel.app`; production config includes `https://safistore.vercel.app`). Override with env vars such as `Cors__AllowedOrigins__0=https://your-frontend.example.com`.
+
+---
+
+## Database and seeding
+
+Key entities: `ApplicationUser`, `Category`, `Product`, `ProductVariant`, `Cart`, `CartItem`, `Order`, `OrderItem`, `Review`, `Coupon`, `UserAddress`, `WishlistItem`, `Notification`. Migration added for this iteration: `20261222125549_AddCatalogExtrasAndIdempotency` (catalog extras: SKU/brand/compare price/images/variants, coupon, address, wishlist, order idempotency).
+
+On startup the app applies pending migrations and seeds:
+- Roles `Admin`, `Customer`, `Vendor`
+- Categories (Computers, Wearables, Phone, Audio, Gaming, Accessories) and sample products with generated SKUs/brands
+- Demo coupons `WELCOME10` (10% percent, minimum order `$100`) and `SAVE20` (`$20` fixed, minimum order `$200`)
+- An initial admin **only** when `SEED_ADMIN_EMAIL` + `SEED_ADMIN_PASSWORD` are set. Otherwise a log message explains how to create one, and no default password exists.
+
+Seeding/migration failures are logged; a DB outage does not crash the process, so `/health` can report the problem.
+
+---
+
+## Getting started
 
 ### Prerequisites
 
-- [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0)
-- [SQL Server](https://www.microsoft.com/en-us/sql-server/sql-server-downloads) (LocalDB or full instance)
-- [Docker](https://www.docker.com/) (optional)
+- .NET 8 SDK
+- SQL Server (LocalDB or full instance) for running the API
+- `dotnet-ef` local tool (version 10.0.3 in `.config/dotnet-tools.json`)
 
-### Local Development
+### Local setup
 
-```bash
-# 1. Clone the repository
-git clone https://github.com/jodx19/SafiStore-Backend-API.git
-cd SafiStore-Backend-API
+```powershell
+# From the repository root (SafiStore-Backend-API)
+cd SafiStore.Api
 
-# 2. Restore dependencies
+# Restore tool + packages
+dotnet tool restore
 dotnet restore
 
-# 3. Update database (creates/migrates localdb)
-dotnet ef database update
+# Optional but recommended: store secrets with User Secrets
+dotnet user-secrets set "JwtSettings:SecretKey" "<random 48+ char secret>"
+dotnet user-secrets set "ConnectionStrings:DefaultConnection" "Server=(localdb)\mssqllocaldb;Database=SafiStoreDb_Debug;Trusted_Connection=True;MultipleActiveResultSets=True;"
+# First-run admin (pick your own strong password)
+dotnet user-secrets set "SEED_ADMIN_EMAIL" "you@example.com"
+dotnet user-secrets set "SEED_ADMIN_PASSWORD" "<strong-password>"
 
-# 4. Run the application
-dotnet run
+# Apply migrations with the local tool
+dotnet dotnet-ef database update
+
+# Run (launch profile: http)
+dotnet run --launch-profile http
 ```
 
-The API will be available at:
-- **HTTPS**: `https://localhost:7111`
-- **HTTP**: `http://localhost:5084`
-- **Swagger**: `https://localhost:7111/swagger`
+API URLs (Development):
+- HTTP: `http://localhost:5084`
+- Swagger: `http://localhost:5084/swagger`
+- Health: `http://localhost:5084/health`
 
-### Docker
+Environment variables can be used instead of User Secrets (see `.env.example`):
 
 ```bash
-# Build
-docker build -t safistore-api .
+ASPNETCORE_ENVIRONMENT=Development
+ConnectionStrings__DefaultConnection=Server=...;Database=...;User Id=...;Password=...;Encrypt=True;TrustServerCertificate=False;MultipleActiveResultSets=True;
+JwtSettings__SecretKey=<random 32+ characters>
+JwtSettings__Issuer=SafiStoreAPI
+JwtSettings__Audience=SafiStoreClient
+JwtSettings__AccessTokenExpiryMinutes=60
+JwtSettings__RefreshTokenExpiryDays=7
 
-# Run with Docker Compose
-docker-compose up
+SEED_ADMIN_EMAIL=you@example.com
+SEED_ADMIN_PASSWORD=<strong-password>
+SEED_ADMIN_FIRST_NAME=Store
+SEED_ADMIN_LAST_NAME=Administrator
+
+AiAssistant__Provider=OpenAI-Compatible
+AiAssistant__BaseUrl=https://api.openai.com/v1
+AiAssistant__Model=gpt-4o-mini
+AiAssistant__ApiKey=<provider-api-key>
+
+Cors__AllowedOrigins__0=https://your-frontend.example.com
 ```
 
-### Default Admin Account
-
-When the database is seeded for the first time, a default admin account is created:
-
-| Field | Value |
-|-------|-------|
-| **Email** | `admin@safistore.com` |
-| **Password** | `Admin@123` |
-
-> ⚠️ **Change this password immediately after first login.**
+Never commit `.env`, `appsettings.*.json` overrides with secrets, or publish profiles containing credentials. Previously committed secrets must be considered compromised and rotated.
 
 ---
 
-## 🔧 Environment Variables
-
-Create an `appsettings.Production.json` or set environment variables:
-
-```json
-{
-  "ConnectionStrings": {
-    "DefaultConnection": "Server=your-server;Database=SafiStore;User Id=...;Password=...;"
-  },
-  "JwtSettings": {
-    "SecretKey": "your-32-char-min-secret-key-here!!",
-    "Issuer": "SafiStoreAPI",
-    "Audience": "SafiStoreClient",
-    "AccessTokenExpiryMinutes": 60,
-    "RefreshTokenExpiryDays": 7
-  },
-  "Cors": {
-    "AllowedOrigins": ["https://safistore.vercel.app"]
-  }
-}
-```
-
-Or use environment variables (useful for IIS/containers):
+## Tests and verification
 
 ```bash
-ConnectionStrings__DefaultConnection="..."
-JwtSettings__SecretKey="..."
-ASPNETCORE_ENVIRONMENT=Production
+# From repository root (SafiStore-Backend-API)
+dotnet build SafiStore.Api/SafiStore.Api.csproj
+dotnet test SafiStore.Api/SafiStore.Api.sln
 ```
 
----
-
-## ✅ Production Checklist
-
-- [ ] Set `ASPNETCORE_ENVIRONMENT=Production`
-- [ ] Configure JWT secret (min 32 chars) via environment variable
-- [ ] Set production database connection string (secure)
-- [ ] Configure CORS with specific frontend URL
-- [ ] Enable HTTPS with valid certificate
-- [ ] Configure reverse proxy (Nginx / IIS / Azure)
-- [ ] Set up logging provider (Serilog recommended)
-- [ ] Run database migrations before deployment
-- [ ] Remove any hardcoded secrets from config files
-- [ ] Enable rate limiting (already configured by default)
+- Test project: `SafiStore.Tests` (xUnit). Tests use EF Core SQLite in-memory with a shared open connection, so business rules can be verified without a local SQL Server service. Current suite: **20 passing tests** covering auth/JWT edge cases, cart/order pricing and stock, order lifecycle/idempotency, reviews verified purchase, coupons, wishlist/addresses, admin summary, and AI fallback/grounding behavior.
 
 ---
 
-## 🚀 Deployment
+## Production checklist
 
-The API is compatible with:
-
-| Platform | Notes |
-|----------|-------|
-| **IIS / Windows Server** | Use dotnet-hosting bundle |
-| **Azure App Service** | Configure connection strings in portal |
-| **Docker / Container** | Multi-stage build included |
-| **Linux / Nginx** | Use Kestrel behind reverse proxy |
-| **Render / Railway** | Set env vars in dashboard |
-
----
-
-## 🛡 Security
-
-- **JWT Validation**: HS256 signing, issuer/audience validation, zero clock skew
-- **Password Policy**: Min 8 chars, requires uppercase, digit, and special character
-- **Rate Limiting**: 100 req/min general, 5 req/min on auth endpoints
-- **CORS**: Restricted to specific origins
-- **Error Handling**: Production errors never expose stack traces
-- **SQL Injection**: EF Core parameterized queries
-- **XSS**: Anti-forgery headers via middleware
-- **Soft Deletes**: Products use `IsDeleted` flag instead of hard deletion
+- Set `ASPNETCORE_ENVIRONMENT=Production`.
+- Provide `ConnectionStrings__DefaultConnection` and a long random `JwtSettings__SecretKey` (or `JWT_SECRET`). Production fails fast if the JWT key is absent or shorter than 32 characters.
+- Configure `Cors__AllowedOrigins__*` for the real frontend domain; do not use wildcards with credentials.
+- Configure `SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD` only for initial provisioning, then remove them from runtime config.
+- Optionally configure `AiAssistant__ApiKey` (or `OPENAI_API_KEY`); without a key the assistant still works with deterministic DB/guide answers.
+- Keep Swagger disabled in production (it is Development-only in `Program.cs`).
+- Ensure migrations are applied (startup runs `MigrateAsync`, or apply via CI/CD).
+- Put the API behind HTTPS/reverse proxy and review log retention (logs are sanitized and never include tokens, passwords, or reset links).
 
 ---
 
-## 📄 License
+## Known limitations / follow-ups
 
-This project is licensed under the MIT License.
+- Password-reset email delivery is not implemented: `/auth/forgot-password` returns a neutral response and generates a token in-process without sending or logging it. Wire an email provider before relying on self-service reset.
+- No online card payment gateway is connected; only `cod` and `card_on_delivery` are supported.
+- Legacy `ResponseFormattingMiddleware` / `ErrorHandlingMiddleware` files still exist alongside the newer exception/ProblemDetails handling and `ApiResponseResultFilter`; they can be retired in a cleanup pass.
+- SQL Server is required to run the API against the configured provider; tests run on SQLite in-memory.
+- AI answers depend on external provider availability; deterministic fallback keeps the assistant functional during outages.
 
 ---
 
-<p align="center">
-  <br />
-  Made with 💜 by <strong>الصافي</strong>
-  <br />
-  <sub>Built with production standards and security-first design.</sub>
-</p>
+## License
+
+MIT

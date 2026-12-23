@@ -17,3 +17,8 @@ Thumbs.db
 # secrets
 .env
 **/appsettings.Production.json
+# deployment/publish secrets
+*.publishSettings
+**/*.publishSettings
+**/appsettings.*.local.json
+SafiStore.Api/.env

@@ -60,6 +60,16 @@ namespace SafiStore.Api.Models.Domain
         [Range(0, 999999.99)]
         public decimal? ComparePrice { get; set; }
 
+        // Stock keeping unit (unique per catalog)
+        [StringLength(64)]
+        public string? Sku { get; set; }
+
+        [StringLength(100)]
+        public string? Brand { get; set; }
+
+        // Navigation collection - variants (colour, capacity, ...)
+        public ICollection<ProductVariant> Variants { get; set; } = new List<ProductVariant>();
+
         // Soft delete flag
         public bool IsDeleted { get; set; } = false;
 

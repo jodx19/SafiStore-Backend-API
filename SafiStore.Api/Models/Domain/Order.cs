@@ -47,6 +47,20 @@ namespace SafiStore.Api.Models.Domain
         [StringLength(100)]
         public string? TrackingNumber { get; set; }
 
+        // Idempotency key supplied by the client per checkout attempt (unique per user).
+        [StringLength(64)]
+        public string? IdempotencyKey { get; set; }
+
+        // Server-side price snapshot. TotalAmount = Subtotal - Discount + Tax + Shipping.
+        public decimal SubtotalAmount { get; set; }
+        public decimal DiscountAmount { get; set; }
+        public decimal TaxAmount { get; set; }
+        public decimal ShippingAmount { get; set; }
+        [StringLength(32)]
+        public string ShippingMethod { get; set; } = "standard";
+        [StringLength(32)]
+        public string? CouponCode { get; set; }
+
         // Audit fields
         public DateTime CreatedAt { get; set; }
         public DateTime UpdatedAt { get; set; }

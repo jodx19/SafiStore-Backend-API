@@ -2,6 +2,8 @@ using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using SafiStore.Api.Application.DTOs;
+using SafiStore.Api.Common.Extensions;
 using SafiStore.Api.Infrastructure.Services;
 
 namespace SafiStore.Api.Controllers
@@ -18,19 +20,16 @@ namespace SafiStore.Api.Controllers
             _notificationService = notificationService;
         }
 
-        private int GetUserId() => int.Parse(User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)!.Value);
-
         [HttpGet]
-        public async Task<IActionResult> GetNotifications()
+        public async Task<ActionResult<ApiResponse<object>>> GetNotifications()
         {
-            var userId = GetUserId();
+            var userId = User.GetUserIdOrThrow();
             var notifications = await _notificationService.GetNotificationsForUserAsync(userId);
             var unreadCount = await _notificationService.GetUnreadCountAsync(userId);
 
-            return Ok(new
+            var payload = new
             {
-                success = true,
-                data = notifications.Select(n => new
+                notifications = notifications.Select(n => new
                 {
                     n.Id,
                     n.Type,
@@ -40,22 +39,28 @@ namespace SafiStore.Api.Controllers
                     n.CreatedAt
                 }),
                 unreadCount
-            });
+            };
+
+            return Ok(ApiResponse<object>.Ok(payload, "Notifications retrieved"));
         }
 
-        [HttpPost("{id}/read")]
-        public async Task<IActionResult> MarkAsRead(int id)
+        [HttpPost("{id:int}/read")]
+        public async Task<ActionResult<ApiResponse<object>>> MarkAsRead(int id)
         {
-            await _notificationService.MarkAsReadAsync(id);
-            return Ok(new { success = true });
+            var userId = User.GetUserIdOrThrow();
+            var found = await _notificationService.MarkAsReadAsync(userId, id);
+            if (!found)
+                return NotFound(ApiResponse<object>.Error("NOT_FOUND", "Notification not found."));
+
+            return Ok(ApiResponse<object>.Ok(null, "Notification marked as read"));
         }
 
         [HttpPost("read-all")]
-        public async Task<IActionResult> MarkAllAsRead()
+        public async Task<ActionResult<ApiResponse<object>>> MarkAllAsRead()
         {
-            var userId = GetUserId();
+            var userId = User.GetUserIdOrThrow();
             await _notificationService.MarkAllAsReadAsync(userId);
-            return Ok(new { success = true });
+            return Ok(ApiResponse<object>.Ok(null, "All notifications marked as read"));
         }
     }
 }

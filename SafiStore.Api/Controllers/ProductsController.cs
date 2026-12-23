@@ -1,9 +1,8 @@
+using System.Threading.Tasks;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using SafiStore.Api.Application.DTOs;
 using SafiStore.Api.Infrastructure.Services;
-using System;
-using System.Threading.Tasks;
 
 namespace SafiStore.Api.Controllers
 {
@@ -18,31 +17,15 @@ namespace SafiStore.Api.Controllers
             _productService = productService;
         }
 
+        /// <summary>
+        /// Paginated catalog with server-side filtering (category, search, brand, price range,
+        /// availability) and sorting (featured, price-low, price-high, rating, newest, title).
+        /// </summary>
         [HttpGet]
-        public async Task<ActionResult<ApiResponse<object>>> GetAll(
-            [FromQuery] int page = 1,
-            [FromQuery] int pageSize = 20,
-            [FromQuery] string? category = null,
-            [FromQuery] string? search = null)
+        public async Task<ActionResult<ApiResponse<PagedResult<ProductDto>>>> GetAll([FromQuery] ProductQuery query)
         {
-            if (page < 1) page = 1;
-            if (pageSize < 1 || pageSize > 100) pageSize = 20;
-
-            var (products, total) = await _productService.GetAllProductsAsync(page, pageSize, category, search);
-
-            var payload = new
-            {
-                products,
-                pagination = new
-                {
-                    page,
-                    pageSize,
-                    total,
-                    totalPages = (int)Math.Ceiling((double)total / pageSize)
-                }
-            };
-
-            return Ok(ApiResponse<object>.Ok(payload, "Products retrieved successfully"));
+            var result = await _productService.GetAllProductsAsync(query);
+            return Ok(ApiResponse<PagedResult<ProductDto>>.Ok(result, "Products retrieved successfully"));
         }
 
         [HttpGet("{id:int}")]
@@ -61,12 +44,9 @@ namespace SafiStore.Api.Controllers
         [HttpGet("categories")]
         public async Task<ActionResult<ApiResponse<CategoryDto[]>>> GetCategories()
         {
-            var categoriesList = await _productService.GetCategoriesAsync(); 
-            var categoriesArray = categoriesList.ToArray(); 
-
-            return Ok(ApiResponse<CategoryDto[]>.Ok(categoriesArray, "Categories retrieved successfully"));
+            var categories = await _productService.GetCategoriesAsync();
+            return Ok(ApiResponse<CategoryDto[]>.Ok(categories.ToArray(), "Categories retrieved successfully"));
         }
-
 
         [HttpPost]
         [Authorize(Roles = "Admin")]
@@ -76,12 +56,11 @@ namespace SafiStore.Api.Controllers
                 return BadRequest(ApiResponse<ProductDto>.Error("VALIDATION_ERROR", "Invalid product data", ModelState));
 
             var result = await _productService.CreateProductAsync(dto);
+            if (!result.Success || result.Data == null)
+                return MapFailure(result);
 
-            if (!result.Success)
-                return BadRequest(ApiResponse<ProductDto>.Error(result.ErrorCode ?? "PRODUCT_CREATION_FAILED", result.Message ?? "Unable to create product"));
-
-            var product = result.Data!;
-            return CreatedAtAction(nameof(GetById), new { id = product.Id }, ApiResponse<ProductDto>.Ok(product, result.Message ?? "Product created successfully"));
+            return CreatedAtAction(nameof(GetById), new { id = result.Data.Id },
+                ApiResponse<ProductDto>.Ok(result.Data, result.Message ?? "Product created successfully"));
         }
 
         [HttpPut("{id:int}")]
@@ -94,33 +73,38 @@ namespace SafiStore.Api.Controllers
             if (!ModelState.IsValid)
                 return BadRequest(ApiResponse<ProductDto>.Error("VALIDATION_ERROR", "Invalid product data", ModelState));
 
-            try
-            {
-                var product = await _productService.UpdateProductAsync(id, dto);
-                return Ok(ApiResponse<ProductDto>.Ok(product, "Product updated successfully"));
-            }
-            catch (ArgumentException ex)
-            {
-                return NotFound(ApiResponse<ProductDto>.Error("NOT_FOUND", ex.Message));
-            }
+            var result = await _productService.UpdateProductAsync(id, dto);
+            if (!result.Success || result.Data == null)
+                return MapFailure(result);
+
+            return Ok(ApiResponse<ProductDto>.Ok(result.Data, result.Message ?? "Product updated successfully"));
         }
 
         [HttpDelete("{id:int}")]
         [Authorize(Roles = "Admin")]
-        public async Task<ActionResult<ApiResponse<object>>> Delete(int id)
+        public async Task<ActionResult<ApiResponse<bool>>> Delete(int id)
         {
             if (id <= 0)
-                return BadRequest(ApiResponse<object>.Error("INVALID_ID", "Invalid product ID"));
+                return BadRequest(ApiResponse<bool>.Error("INVALID_ID", "Invalid product ID"));
 
-            try
+            var result = await _productService.DeleteProductAsync(id);
+            if (!result.Success)
+                return MapFailure(result);
+
+            return Ok(ApiResponse<bool>.Ok(true, result.Message ?? "Product deleted successfully"));
+        }
+
+        private ActionResult<ApiResponse<T>> MapFailure<T>(ServiceResult<T> result)
+        {
+            var code = result.ErrorCode ?? "PRODUCT_ERROR";
+            var message = result.Message ?? "Product operation failed";
+            return code switch
             {
-                await _productService.DeleteProductAsync(id);
-                return Ok(ApiResponse<object>.Ok(null, "Product deleted successfully"));
-            }
-            catch (ArgumentException)
-            {
-                return NotFound(ApiResponse<object>.Error("NOT_FOUND", "Product not found"));
-            }
+                "NOT_FOUND" => NotFound(ApiResponse<T>.Error(code, message)),
+                "PRODUCT_TITLE_EXISTS" or "SKU_EXISTS" or "INVALID_VARIANT" or "CONCURRENCY_CONFLICT" =>
+                    Conflict(ApiResponse<T>.Error(code, message)),
+                _ => BadRequest(ApiResponse<T>.Error(code, message))
+            };
         }
     }
 }

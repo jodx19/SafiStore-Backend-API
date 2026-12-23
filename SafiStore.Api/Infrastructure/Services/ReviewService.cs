@@ -18,7 +18,7 @@ namespace SafiStore.Api.Infrastructure.Services
             _context = context;
         }
 
-        private static ReviewDto MapToDto(Review r)
+        private static ReviewDto MapToDto(Review r, bool verifiedPurchase)
         {
             var reviewer = string.Join(" ",
                 new[] { r.User?.FirstName, r.User?.LastName }
@@ -33,9 +33,16 @@ namespace SafiStore.Api.Infrastructure.Services
                 UserName = string.IsNullOrEmpty(reviewer) ? null : reviewer,
                 Rating = r.Rating,
                 Comment = r.Comment ?? string.Empty,
-                CreatedAt = r.CreatedAt
+                CreatedAt = r.CreatedAt,
+                IsVerifiedPurchase = verifiedPurchase
             };
         }
+
+        private Task<bool> HasPurchasedAsync(int userId, int productId) =>
+            _context.Orders.AnyAsync(o =>
+                o.UserId == userId &&
+                o.Status != OrderStatuses.Cancelled &&
+                o.Items.Any(i => i.ProductId == productId));
 
         /// <summary>Returns paginated reviews for a product as <see cref="ReviewDto"/>.</summary>
         public async Task<List<ReviewDto>> GetProductReviewsAsync(int productId, int page = 1, int pageSize = 20)
@@ -50,18 +57,31 @@ namespace SafiStore.Api.Infrastructure.Services
                 .Take(pageSize)
                 .ToListAsync();
 
-            return rows.Select(MapToDto).ToList();
+            var userIds = rows.Select(r => r.UserId).Distinct().ToList();
+            var verifiedUserIds = await _context.Orders
+                .AsNoTracking()
+                .Where(o => userIds.Contains(o.UserId) &&
+                            o.Status != OrderStatuses.Cancelled &&
+                            o.Items.Any(i => i.ProductId == productId))
+                .Select(o => o.UserId)
+                .Distinct()
+                .ToListAsync();
+            var verified = verifiedUserIds.ToHashSet();
+
+            return rows.Select(r => MapToDto(r, verified.Contains(r.UserId))).ToList();
         }
 
         /// <summary>Adds a review after verifying the user purchased the product.</summary>
         public async Task<ServiceResult<ReviewDto>> AddReviewAsync(int userId, CreateReviewDto dto)
         {
-            var hasPurchased = await _context.Orders
-                .AnyAsync(o => o.UserId == userId &&
-                               o.Items.Any(i => i.ProductId == dto.ProductId));
+            if (!await _context.Products.AnyAsync(p => p.Id == dto.ProductId && !p.IsDeleted))
+                return ServiceResult<ReviewDto>.Fail("PRODUCT_NOT_FOUND", "Product not found.");
 
-            if (!hasPurchased)
+            if (!await HasPurchasedAsync(userId, dto.ProductId))
                 return ServiceResult<ReviewDto>.Fail("NOT_PURCHASED", "You can only review products you have purchased.");
+
+            if (await _context.Reviews.AnyAsync(r => r.UserId == userId && r.ProductId == dto.ProductId))
+                return ServiceResult<ReviewDto>.Fail("ALREADY_REVIEWED", "You have already reviewed this product.");
 
             var body = (dto.Comment ?? string.Empty).Trim();
             var title = body.Length == 0
@@ -81,6 +101,7 @@ namespace SafiStore.Api.Infrastructure.Services
 
             _context.Reviews.Add(review);
             await _context.SaveChangesAsync();
+            await RecalculateProductRatingAsync(dto.ProductId);
 
             var created = await _context.Reviews
                 .AsNoTracking()
@@ -88,7 +109,7 @@ namespace SafiStore.Api.Infrastructure.Services
                 .Include(r => r.User)
                 .FirstAsync(r => r.Id == review.Id);
 
-            return ServiceResult<ReviewDto>.SuccessResult(MapToDto(created), "Review added successfully");
+            return ServiceResult<ReviewDto>.SuccessResult(MapToDto(created, true), "Review added successfully");
         }
 
         /// <summary>Updates a review after verifying ownership.</summary>
@@ -106,7 +127,7 @@ namespace SafiStore.Api.Infrastructure.Services
                 return ServiceResult<ReviewDto>.Fail("NOT_FOUND", "Review not found");
 
             if (review.UserId != userId)
-                return ServiceResult<ReviewDto>.Fail("UNAUTHORIZED", "You can only update your own reviews");
+                return ServiceResult<ReviewDto>.Fail("FORBIDDEN", "You can only update your own reviews");
 
             if (dto.Rating.HasValue)
                 review.Rating = dto.Rating.Value;
@@ -123,6 +144,8 @@ namespace SafiStore.Api.Infrastructure.Services
             review.UpdatedAt = DateTime.UtcNow;
 
             await _context.SaveChangesAsync();
+            var productId = review.ProductId;
+            await RecalculateProductRatingAsync(productId);
 
             var updated = await _context.Reviews
                 .AsNoTracking()
@@ -130,7 +153,8 @@ namespace SafiStore.Api.Infrastructure.Services
                 .Include(r => r.User)
                 .FirstAsync(r => r.Id == reviewId);
 
-            return ServiceResult<ReviewDto>.SuccessResult(MapToDto(updated), "Review updated successfully");
+            var verified = await HasPurchasedAsync(userId, updated.ProductId);
+            return ServiceResult<ReviewDto>.SuccessResult(MapToDto(updated, verified), "Review updated successfully");
         }
 
         /// <summary>Deletes a review after verifying ownership.</summary>
@@ -141,10 +165,12 @@ namespace SafiStore.Api.Infrastructure.Services
                 return ServiceResult<bool>.Fail("NOT_FOUND", "Review not found");
 
             if (review.UserId != userId)
-                return ServiceResult<bool>.Fail("UNAUTHORIZED", "You can only delete your own reviews");
+                return ServiceResult<bool>.Fail("FORBIDDEN", "You can only delete your own reviews");
 
+            var productId = review.ProductId;
             _context.Reviews.Remove(review);
             await _context.SaveChangesAsync();
+            await RecalculateProductRatingAsync(productId);
             return ServiceResult<bool>.SuccessResult(true, "Review deleted successfully");
         }
 
@@ -154,6 +180,7 @@ namespace SafiStore.Api.Infrastructure.Services
             var reviews = await _context.Reviews
                 .AsNoTracking()
                 .Where(r => r.ProductId == productId)
+                .Select(r => r.Rating)
                 .ToListAsync();
 
             return new ProductReviewSummaryDto
@@ -161,7 +188,7 @@ namespace SafiStore.Api.Infrastructure.Services
                 ProductId = productId,
                 TotalReviews = reviews.Count,
                 AverageRating = reviews.Count > 0
-                    ? Math.Round(reviews.Average(r => r.Rating), 1)
+                    ? Math.Round(reviews.Average(), 1)
                     : 0
             };
         }
@@ -177,7 +204,36 @@ namespace SafiStore.Api.Infrastructure.Services
                 .OrderByDescending(r => r.CreatedAt)
                 .ToListAsync();
 
-            return rows.Select(MapToDto).ToList();
+            var productIds = rows.Select(r => r.ProductId).Distinct().ToList();
+            var verifiedProductIds = await _context.Orders
+                .AsNoTracking()
+                .Where(o => o.UserId == userId &&
+                            o.Status != OrderStatuses.Cancelled &&
+                            o.Items.Any(i => productIds.Contains(i.ProductId)))
+                .SelectMany(o => o.Items.Select(i => i.ProductId))
+                .Distinct()
+                .ToListAsync();
+            var verified = verifiedProductIds.ToHashSet();
+
+            return rows.Select(r => MapToDto(r, verified.Contains(r.ProductId))).ToList();
+        }
+
+        private async Task RecalculateProductRatingAsync(int productId)
+        {
+            var product = await _context.Products.FirstOrDefaultAsync(p => p.Id == productId);
+            if (product == null) return;
+
+            var ratings = await _context.Reviews
+                .AsNoTracking()
+                .Where(r => r.ProductId == productId)
+                .Select(r => r.Rating)
+                .ToListAsync();
+
+            product.Rating = ratings.Count == 0
+                ? 0m
+                : Math.Round((decimal)ratings.Average(), 2, MidpointRounding.AwayFromZero);
+            product.UpdatedAt = DateTime.UtcNow;
+            await _context.SaveChangesAsync();
         }
     }
 }

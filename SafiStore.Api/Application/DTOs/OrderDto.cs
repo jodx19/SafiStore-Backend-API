@@ -1,66 +1,94 @@
-using System;
-using System.Collections.Generic;
 using System.ComponentModel.DataAnnotations;
 
 namespace SafiStore.Api.Application.DTOs
 {
-    public class OrderItemDto
+    /// <summary>Optional line item when buying directly instead of from the cart.</summary>
+    public class OrderItemInputDto
     {
         [Required]
         public int ProductId { get; set; }
 
         [Required]
-        [Range(1, int.MaxValue)]
+        [Range(1, 999)]
         public int Quantity { get; set; }
+    }
+
+    /// <summary>Server-side price snapshot for one order line.</summary>
+    public class OrderLineDto
+    {
+        public int ProductId { get; set; }
+        public string ProductName { get; set; } = string.Empty;
+        public string? ImageUrl { get; set; }
+        public int Quantity { get; set; }
+        public decimal UnitPrice { get; set; }
+        public decimal TotalPrice { get; set; }
     }
 
     public class CreateOrderDto
     {
-        [Required]
-        public int UserId { get; set; }
+        /// <summary>Optional direct-purchase lines. When omitted the authenticated user's cart is used.</summary>
+        public List<OrderItemInputDto>? Items { get; set; }
 
         [Required]
-        public List<OrderItemDto> Items { get; set; } = new();
+        [StringLength(255, MinimumLength = 5)]
+        public string ShippingAddress { get; set; } = string.Empty;
 
         [Required]
-        public required string ShippingAddress { get; set; }
+        [StringLength(80)]
+        public string City { get; set; } = string.Empty;
 
         [Required]
-        public required string City { get; set; }
+        [StringLength(80)]
+        public string Country { get; set; } = string.Empty;
 
         [Required]
-        public required string Country { get; set; }
+        [StringLength(20)]
+        public string PostalCode { get; set; } = string.Empty;
 
-        [Required]
-        public required string PostalCode { get; set; }
-
+        [StringLength(30)]
         public string? PaymentMethod { get; set; }
+
+        [StringLength(32)]
+        public string? ShippingMethod { get; set; }
+
+        [StringLength(40)]
+        public string? CouponCode { get; set; }
+
+        [StringLength(64)]
+        public string? IdempotencyKey { get; set; }
     }
 
     public class OrderDto
     {
         public int Id { get; set; }
         public int UserId { get; set; }
+        public string? CustomerName { get; set; }
+        public string? CustomerEmail { get; set; }
 
-        // عنوان الشحن
         public string ShippingAddress { get; set; } = string.Empty;
         public string City { get; set; } = string.Empty;
         public string Country { get; set; } = string.Empty;
         public string PostalCode { get; set; } = string.Empty;
 
-        // الحالة والتواريخ والمبالغ
         public string Status { get; set; } = "Pending";
         public DateTime CreatedAt { get; set; }
+        public DateTime UpdatedAt { get; set; }
+        public DateTime? ShippedAt { get; set; }
+        public DateTime? DeliveredAt { get; set; }
+
+        public decimal SubtotalAmount { get; set; }
+        public decimal DiscountAmount { get; set; }
+        public decimal TaxAmount { get; set; }
+        public decimal ShippingAmount { get; set; }
         public decimal TotalAmount { get; set; }
+        public string? CouponCode { get; set; }
+        public string? ShippingMethod { get; set; }
+        public string? PaymentMethod { get; set; }
+        public string? TrackingNumber { get; set; }
 
-        // بعض أجزاء الكود السابق كان يستخدم 'Total' لذا نخلي نسخة متوافقة
-        public decimal Total
-        {
-            get => TotalAmount;
-            set => TotalAmount = value;
-        }
+        /// <summary>Legacy alias kept for existing clients.</summary>
+        public decimal Total => TotalAmount;
 
-        // عناصر الطلب (يمكن أن تستخدم OrderItemDto أو OrderItemSimpleDto حسب تعريفك)
-        public List<OrderItemDto>? Items { get; set; }
+        public List<OrderLineDto> Items { get; set; } = new();
     }
 }

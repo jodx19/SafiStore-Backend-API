@@ -1,64 +1,80 @@
-using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
 using SafiStore.Api.Application.DTOs;
-using SafiStore.Api.Data;
 using SafiStore.Api.Common.Extensions;
+using SafiStore.Api.Data;
 using SafiStore.Api.Models.Domain;
 
 namespace SafiStore.Api.Infrastructure.Services
 {
+    /// <summary>
+    /// Shopping cart business logic. Every operation is scoped by userId so a customer
+    /// can never read or mutate another customer's cart.
+    /// </summary>
     public class CartService : ICartService
     {
+        private const int MaxQuantityPerLine = 999;
         private readonly AppDbContext _context;
 
-        public CartService(AppDbContext context)
-        {
-            _context = context;
-        }
+        public CartService(AppDbContext context) => _context = context;
 
-        private static DateTimeOffset MapAddedAt(CartItem ci)
+        private static CartItemDto MapItem(CartItem item) => new()
         {
-            return new DateTimeOffset(ci.AddedAt);
-        }
+            Id = item.Id,
+            ProductId = item.ProductId,
+            ProductTitle = item.Product?.Title ?? string.Empty,
+            ProductImage = item.Product?.ImageUrl ?? string.Empty,
+            Sku = item.Product?.Sku,
+            Quantity = item.Quantity,
+            Stock = item.Product?.Stock ?? 0,
+            IsAvailable = item.Product != null && !item.Product.IsDeleted && item.Product.Stock >= item.Quantity,
+            PriceAtAddition = item.PriceAtAddition,
+            TotalPrice = PricingRules.RoundMoney(item.Quantity * item.PriceAtAddition),
+            AddedAt = new DateTimeOffset(DateTime.SpecifyKind(item.AddedAt, DateTimeKind.Utc))
+        };
 
-        public async Task<List<CartItemDto>> GetUserCartAsync(int userId)
+        public async Task<CartDto> GetCartAsync(int userId, CancellationToken ct = default)
         {
             var cart = await _context.Carts
+                .AsNoTracking()
                 .Include(c => c.Items)
-                .ThenInclude(ci => ci.Product)
-                .FirstOrDefaultAsync(c => c.UserId == userId);
+                    .ThenInclude(ci => ci.Product)
+                .FirstOrDefaultAsync(c => c.UserId == userId, ct);
 
-            if (cart == null) return new List<CartItemDto>();
+            var items = cart?.Items
+                .OrderBy(i => i.Id)
+                .Select(MapItem)
+                .ToList() ?? new List<CartItemDto>();
 
-            return cart.Items.Select(ci => new CartItemDto
+            var subtotal = items.Sum(i => i.TotalPrice);
+            var (subtotalR, _, tax, shipping, total) = PricingRules.Totals(subtotal, 0m, PricingRules.StandardMethod);
+
+            return new CartDto
             {
-                Id = ci.Id,
-                ProductId = ci.ProductId,
-                ProductTitle = ci.Product?.Title ?? string.Empty,
-                ProductImage = ci.Product?.ImageUrl ?? string.Empty,
-                Quantity = ci.Quantity,
-                PriceAtAddition = ci.PriceAtAddition,
-                TotalPrice = ci.Quantity * ci.PriceAtAddition,
-                AddedAt = MapAddedAt(ci)
-            }).ToList();
+                Items = items,
+                Subtotal = subtotalR,
+                Tax = tax,
+                Shipping = shipping,
+                Total = total
+            };
         }
 
-        public async Task<SafiStore.Api.Application.DTOs.ServiceResult<CartItemDto>> AddToCartAsync(int userId, int productId, int quantity)
+        public async Task<ServiceResult<CartItemDto>> AddToCartAsync(int userId, int productId, int quantity, CancellationToken ct = default)
         {
-            var user = await _context.Users.FindAsync(userId);
-            if (user == null) throw new ArgumentException("User not found");
+            if (quantity < 1 || quantity > MaxQuantityPerLine)
+                return ServiceResult<CartItemDto>.Fail("INVALID_QUANTITY", $"Quantity must be between 1 and {MaxQuantityPerLine}.");
 
-            var product = await _context.Products.FindAsync(productId);
-            if (product == null) throw new ArgumentException("Product not found");
-            if (product.Stock < quantity) throw new InvalidOperationException("Insufficient stock");
+            if (!await _context.Users.AnyAsync(u => u.Id == userId, ct))
+                return ServiceResult<CartItemDto>.Fail("USER_NOT_FOUND", "User not found");
 
-            // الحصول على الـ Cart الخاص بالمستخدم أو إنشاء واحد جديد
+            var product = await _context.Products.FirstOrDefaultAsync(p => p.Id == productId && !p.IsDeleted, ct);
+            if (product == null)
+                return ServiceResult<CartItemDto>.Fail("PRODUCT_NOT_FOUND", "Product not found");
+            if (product.Stock < quantity)
+                return ServiceResult<CartItemDto>.Fail("INSUFFICIENT_STOCK", $"Insufficient stock. Only {product.Stock} left.");
+
             var cart = await _context.Carts
                 .Include(c => c.Items)
-                .FirstOrDefaultAsync(c => c.UserId == userId);
+                .FirstOrDefaultAsync(c => c.UserId == userId, ct);
 
             if (cart == null)
             {
@@ -72,28 +88,29 @@ namespace SafiStore.Api.Infrastructure.Services
                 _context.Carts.Add(cart);
                 try
                 {
-                    await _context.SaveChangesAsync();
+                    await _context.SaveChangesAsync(ct);
                 }
-                catch (Microsoft.EntityFrameworkCore.DbUpdateException dbEx) when (dbEx.IsUniqueConstraintViolation())
+                catch (DbUpdateException dbEx) when (dbEx.IsUniqueConstraintViolation())
                 {
-                    // Race condition: another request may have created a cart for this user between
-                    // our pre-check and SaveChanges. Recover by reloading the persisted cart.
-                    await _context.Entry(cart).ReloadAsync();
-                    cart = await _context.Carts.Include(c => c.Items).FirstOrDefaultAsync(c => c.UserId == userId) ?? cart;
-                }
-                catch (Microsoft.EntityFrameworkCore.DbUpdateException)
-                {
-                    return Application.DTOs.ServiceResult<CartItemDto>.Fail("CART_CREATE_FAILED", "Unable to create cart");
+                    _context.Entry(cart).State = EntityState.Detached;
+                    cart = await _context.Carts.Include(c => c.Items).FirstOrDefaultAsync(c => c.UserId == userId, ct);
+                    if (cart == null)
+                        return ServiceResult<CartItemDto>.Fail("CART_CREATE_FAILED", "Unable to create cart");
                 }
             }
 
-            // تحقق إذا كان المنتج موجود بالفعل في السلة
             var existing = cart.Items.FirstOrDefault(ci => ci.ProductId == productId);
+            var newQuantity = (existing?.Quantity ?? 0) + quantity;
+            if (newQuantity > product.Stock)
+                return ServiceResult<CartItemDto>.Fail("INSUFFICIENT_STOCK",
+                    $"Insufficient stock. You already have {existing?.Quantity ?? 0} in your cart and only {product.Stock} are available.");
+            if (newQuantity > MaxQuantityPerLine)
+                return ServiceResult<CartItemDto>.Fail("INVALID_QUANTITY", $"Quantity must be between 1 and {MaxQuantityPerLine}.");
 
             CartItem cartItem;
             if (existing != null)
             {
-                existing.Quantity += quantity;
+                existing.Quantity = newQuantity;
                 cartItem = existing;
             }
             else
@@ -107,116 +124,93 @@ namespace SafiStore.Api.Infrastructure.Services
                     AddedAt = DateTime.UtcNow
                 };
                 _context.CartItems.Add(cartItem);
+                cart.Items.Add(cartItem);
             }
+
+            cart.UpdatedAt = DateTime.UtcNow;
 
             try
             {
-                await _context.SaveChangesAsync();
+                await _context.SaveChangesAsync(ct);
             }
-            catch (Microsoft.EntityFrameworkCore.DbUpdateException dbEx) when (dbEx.IsUniqueConstraintViolation())
+            catch (DbUpdateException dbEx) when (dbEx.IsUniqueConstraintViolation())
             {
-                // Race condition: concurrent add of the same cart item may cause unique index violation.
-                var existingNow = await _context.CartItems.FirstOrDefaultAsync(ci => ci.CartId == cart.Id && ci.ProductId == productId);
-                if (existingNow != null)
-                {
-                    existingNow.Quantity += quantity;
-                    await _context.SaveChangesAsync();
-                    cartItem = existingNow;
-                }
-                else
-                {
-                    return Application.DTOs.ServiceResult<CartItemDto>.Fail("CART_UPDATE_FAILED", "Unable to update cart item");
-                }
+                _context.ChangeTracker.Clear();
+                var existingNow = await _context.CartItems
+                    .Include(ci => ci.Product)
+                    .FirstOrDefaultAsync(ci => ci.Cart!.UserId == userId && ci.ProductId == productId, ct);
+                if (existingNow == null)
+                    return ServiceResult<CartItemDto>.Fail("CART_UPDATE_FAILED", "Unable to update cart item");
+                existingNow.Quantity = Math.Min(existingNow.Quantity + quantity, product.Stock);
+                await _context.SaveChangesAsync(ct);
+                return ServiceResult<CartItemDto>.SuccessResult(MapItem(existingNow), "Item added to cart");
             }
-            catch (Microsoft.EntityFrameworkCore.DbUpdateException)
-            {
-                return Application.DTOs.ServiceResult<CartItemDto>.Fail("CART_UPDATE_FAILED", "Unable to update cart item");
-            }
-            await _context.Entry(cartItem).Reference(ci => ci.Product).LoadAsync();
 
-            return Application.DTOs.ServiceResult<CartItemDto>.SuccessResult(new CartItemDto
-            {
-                Id = cartItem.Id,
-                ProductId = cartItem.ProductId,
-                ProductTitle = cartItem.Product?.Title ?? string.Empty,
-                ProductImage = cartItem.Product?.ImageUrl ?? string.Empty,
-                Quantity = cartItem.Quantity,
-                PriceAtAddition = cartItem.PriceAtAddition,
-                TotalPrice = cartItem.Quantity * cartItem.PriceAtAddition,
-                AddedAt = MapAddedAt(cartItem)
-            }, "Item added to cart");
+            cartItem.Product = product;
+            return ServiceResult<CartItemDto>.SuccessResult(MapItem(cartItem), "Item added to cart");
         }
 
-        public async Task<CartItemDto> UpdateCartItemAsync(int userId, int cartItemId, int quantity)
+        public async Task<ServiceResult<CartItemDto>> UpdateCartItemAsync(int userId, int cartItemId, int quantity, CancellationToken ct = default)
         {
+            if (quantity < 1 || quantity > MaxQuantityPerLine)
+                return ServiceResult<CartItemDto>.Fail("INVALID_QUANTITY", $"Quantity must be between 1 and {MaxQuantityPerLine}.");
+
             var cart = await _context.Carts
                 .Include(c => c.Items)
-                .ThenInclude(ci => ci.Product)
-                .FirstOrDefaultAsync(c => c.UserId == userId);
+                    .ThenInclude(ci => ci.Product)
+                .FirstOrDefaultAsync(c => c.UserId == userId, ct);
 
-            if (cart == null) throw new ArgumentException("Cart not found");
+            if (cart == null)
+                return ServiceResult<CartItemDto>.Fail("NOT_FOUND", "Cart not found");
 
             var item = cart.Items.FirstOrDefault(ci => ci.Id == cartItemId);
-            if (item == null) throw new ArgumentException("Cart item not found");
-            if (quantity <= 0) throw new ArgumentException("Quantity must be positive");
-            if (item.Product != null && item.Product.Stock < quantity) throw new InvalidOperationException("Insufficient stock");
+            if (item == null)
+                return ServiceResult<CartItemDto>.Fail("NOT_FOUND", "Cart item not found");
+
+            if (item.Product == null || item.Product.IsDeleted)
+                return ServiceResult<CartItemDto>.Fail("PRODUCT_UNAVAILABLE", "This product is no longer available.");
+            if (item.Product.Stock < quantity)
+                return ServiceResult<CartItemDto>.Fail("INSUFFICIENT_STOCK", $"Insufficient stock. Only {item.Product.Stock} left.");
 
             item.Quantity = quantity;
-            item.Cart.UpdatedAt = DateTime.UtcNow;
-            await _context.SaveChangesAsync();
+            cart.UpdatedAt = DateTime.UtcNow;
+            await _context.SaveChangesAsync(ct);
 
-            return new CartItemDto
-            {
-                Id = item.Id,
-                ProductId = item.ProductId,
-                ProductTitle = item.Product?.Title ?? string.Empty,
-                ProductImage = item.Product?.ImageUrl ?? string.Empty,
-                Quantity = item.Quantity,
-                PriceAtAddition = item.PriceAtAddition,
-                TotalPrice = item.Quantity * item.PriceAtAddition,
-                AddedAt = MapAddedAt(item)
-            };
+            return ServiceResult<CartItemDto>.SuccessResult(MapItem(item), "Cart item updated");
         }
 
-        public async Task RemoveFromCartAsync(int userId, int cartItemId)
+        public async Task<ServiceResult<bool>> RemoveFromCartAsync(int userId, int cartItemId, CancellationToken ct = default)
         {
             var cart = await _context.Carts
                 .Include(c => c.Items)
-                .FirstOrDefaultAsync(c => c.UserId == userId);
+                .FirstOrDefaultAsync(c => c.UserId == userId, ct);
 
-            if (cart == null) throw new ArgumentException("Cart not found");
+            if (cart == null)
+                return ServiceResult<bool>.Fail("NOT_FOUND", "Cart not found");
 
             var item = cart.Items.FirstOrDefault(ci => ci.Id == cartItemId);
-            if (item == null) throw new ArgumentException("Cart item not found");
+            if (item == null)
+                return ServiceResult<bool>.Fail("NOT_FOUND", "Cart item not found");
 
             _context.CartItems.Remove(item);
             cart.UpdatedAt = DateTime.UtcNow;
-            await _context.SaveChangesAsync();
+            await _context.SaveChangesAsync(ct);
+            return ServiceResult<bool>.SuccessResult(true, "Item removed");
         }
 
-        public async Task ClearCartAsync(int userId)
+        public async Task<ServiceResult<bool>> ClearCartAsync(int userId, CancellationToken ct = default)
         {
             var cart = await _context.Carts
                 .Include(c => c.Items)
-                .FirstOrDefaultAsync(c => c.UserId == userId);
+                .FirstOrDefaultAsync(c => c.UserId == userId, ct);
 
-            if (cart == null) return;
+            if (cart == null)
+                return ServiceResult<bool>.SuccessResult(true, "Cart cleared");
 
             _context.CartItems.RemoveRange(cart.Items);
             cart.UpdatedAt = DateTime.UtcNow;
-            await _context.SaveChangesAsync();
-        }
-
-        public async Task<decimal> GetCartTotalAsync(int userId)
-        {
-            var cart = await _context.Carts
-                .AsNoTracking()
-                .Include(c => c.Items)
-                .FirstOrDefaultAsync(c => c.UserId == userId);
-
-            if (cart == null) return 0m;
-
-            return cart.Items.Sum(ci => ci.Quantity * ci.PriceAtAddition);
+            await _context.SaveChangesAsync(ct);
+            return ServiceResult<bool>.SuccessResult(true, "Cart cleared");
         }
     }
 }

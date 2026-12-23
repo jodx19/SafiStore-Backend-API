@@ -1,78 +1,93 @@
-// Last Deployment: 2026-04-23 16:03
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi.Models;
-using AspNetCoreRateLimit;
 using SafiStore.Api.Data;
+using SafiStore.Api.Infrastructure.Exceptions;
 using SafiStore.Api.Infrastructure.Services;
+using SafiStore.Api.Infrastructure.Services.Ai;
 using SafiStore.Api.Models.Domain;
-using Microsoft.AspNetCore.HttpOverrides;
+using SafiStore.Api.Filters;
 
 var builder = WebApplication.CreateBuilder(args);
-// Ensure environment variables are available and prioritized (IIS supports __ separators)
+
+// Environment variables (including __ separators used by IIS/containers) override appsettings.
 builder.Configuration.AddEnvironmentVariables();
 
-// Controllers + JSON
-builder.Services.AddControllers()
+// Controllers + consistent camelCase JSON; nulls omitted to keep payloads compact.
+builder.Services.AddControllers(options =>
+    {
+        options.Filters.Add<ApiResponseResultFilter>();
+    })
     .AddJsonOptions(options =>
     {
-        options.JsonSerializerOptions.PropertyNamingPolicy =
-            JsonNamingPolicy.CamelCase;
-        options.JsonSerializerOptions.DefaultIgnoreCondition =
-            JsonIgnoreCondition.WhenWritingNull;
+        options.JsonSerializerOptions.PropertyNamingPolicy = JsonNamingPolicy.CamelCase;
+        options.JsonSerializerOptions.DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull;
     });
 
-// Database
+// Consistent RFC 7807 ProblemDetails for model binding / unhandled errors.
+builder.Services.AddProblemDetails();
+builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
+
+// Database: SQL Server with transient-failure retries. Connection string comes from
+// ConnectionStrings__DefaultConnection environment variable in production.
+var connectionString = builder.Configuration.GetConnectionString("DefaultConnection")
+    ?? throw new InvalidOperationException("ConnectionStrings:DefaultConnection is not configured.");
 builder.Services.AddDbContext<AppDbContext>(options =>
-    options.UseSqlServer(
-        builder.Configuration.GetConnectionString("DefaultConnection"),
-        sqlOptions => sqlOptions.EnableRetryOnFailure(
-            maxRetryCount: 3,
-            maxRetryDelay: TimeSpan.FromSeconds(10),
-            errorNumbersToAdd: null)));
+    options.UseSqlServer(connectionString, sqlOptions => sqlOptions.EnableRetryOnFailure(
+        maxRetryCount: 3,
+        maxRetryDelay: TimeSpan.FromSeconds(10),
+        errorNumbersToAdd: null)));
 
 // Identity
 builder.Services.AddIdentity<ApplicationUser, IdentityRole<int>>(options =>
 {
-    // Password - Strong validation matching DTO requirements
-    options.Password.RequireDigit           = true;      // Must contain at least one digit
-    options.Password.RequireLowercase       = false;     // Lowercase not required
-    options.Password.RequireUppercase       = true;      // Must contain at least one uppercase
-    options.Password.RequireNonAlphanumeric = true;      // Must contain at least one special character
-    options.Password.RequiredLength         = 8;         // Minimum 8 characters
+    options.Password.RequireDigit = true;
+    options.Password.RequireLowercase = false;
+    options.Password.RequireUppercase = true;
+    options.Password.RequireNonAlphanumeric = true;
+    options.Password.RequiredLength = 8;
 
-    options.Lockout.DefaultLockoutTimeSpan  = TimeSpan.FromMinutes(5);
+    options.Lockout.DefaultLockoutTimeSpan = TimeSpan.FromMinutes(5);
     options.Lockout.MaxFailedAccessAttempts = 5;
-    options.User.RequireUniqueEmail         = true;
+    options.User.RequireUniqueEmail = true;
 })
 .AddEntityFrameworkStores<AppDbContext>()
 .AddDefaultTokenProviders();
 
-// JWT: read secret in a way compatible with IIS environment variables
-var jwtSecret = builder.Configuration.GetValue<string>("JwtSettings:SecretKey")
-                ?? Environment.GetEnvironmentVariable("JWT_SECRET")
-                ?? Environment.GetEnvironmentVariable("JwtSettings__SecretKey");
+// JWT: Secret must come from configuration/environment (JwtSettings__SecretKey or JWT_SECRET).
+// Production fails fast when missing or shorter than 32 chars. Development generates an
+// ephemeral key so the repository never ships a usable signing secret.
+var jwtSecret = builder.Configuration.GetValue<string>("JwtSettings:SecretKey");
+if (string.IsNullOrWhiteSpace(jwtSecret))
+    jwtSecret = Environment.GetEnvironmentVariable("JWT_SECRET");
+if (string.IsNullOrWhiteSpace(jwtSecret))
+    jwtSecret = Environment.GetEnvironmentVariable("JwtSettings__SecretKey");
 
 if (string.IsNullOrWhiteSpace(jwtSecret) || jwtSecret.Length < 32)
 {
-    // In production this must be set and >= 32 chars
     if (builder.Environment.IsProduction())
     {
         throw new InvalidOperationException(
-            "JWT Secret Key is not configured correctly. It must be at least 32 characters long. " +
-            "Please set 'JwtSettings:SecretKey' in config or 'JWT_SECRET' environment variable (or 'JwtSettings__SecretKey').");
+            "JWT signing key is missing or shorter than 32 characters. Set JwtSettings__SecretKey (or JWT_SECRET).");
     }
 
-    // Non-production: warn and continue (useful to allow containerized/dev deploys when env vars
-    // are provided later). Still recommend setting a strong secret.
-    Console.WriteLine("Warning: JWT secret key is missing or too short. This is allowed in non-production but not recommended.");
+    jwtSecret = Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(48));
+    builder.Configuration["JwtSettings:SecretKey"] = jwtSecret;
+    Console.WriteLine("Warning: using an ephemeral development JWT signing key. Set JwtSettings__SecretKey for stable sessions.");
 }
+
+var jwtIssuer = builder.Configuration.GetValue<string>("JwtSettings:Issuer") ?? "SafiStoreAPI";
+var jwtAudience = builder.Configuration.GetValue<string>("JwtSettings:Audience") ?? "SafiStoreClient";
 
 builder.Services.AddAuthentication(options =>
 {
@@ -81,18 +96,14 @@ builder.Services.AddAuthentication(options =>
 })
 .AddJwtBearer(options =>
 {
-    // Use configuration fallbacks consistent with token generation code
-    var issuer = builder.Configuration.GetValue<string>("JwtSettings:Issuer") ?? "SafiStoreAPI";
-    var audience = builder.Configuration.GetValue<string>("JwtSettings:Audience") ?? "SafiStoreClient";
-
     options.TokenValidationParameters = new TokenValidationParameters
     {
         ValidateIssuerSigningKey = true,
-        IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtSecret ?? string.Empty)),
+        IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtSecret)),
         ValidateIssuer = true,
-        ValidIssuer = issuer,
+        ValidIssuer = jwtIssuer,
         ValidateAudience = true,
-        ValidAudience = audience,
+        ValidAudience = jwtAudience,
         ValidateLifetime = true,
         ClockSkew = TimeSpan.Zero
     };
@@ -108,86 +119,65 @@ builder.Services.AddAuthentication(options =>
     };
 });
 
-// Dynamic CORS configuration from appsettings or Environment Variables
-var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? Array.Empty<string>();
-var allowedOriginsList = new List<string>(allowedOrigins);
-
-// Always allow Vercel production by default if not in config
-if (!allowedOriginsList.Contains("https://safistore.vercel.app"))
+// CORS: explicit origins only (never wildcard with credentials).
+var configuredOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? Array.Empty<string>();
+var allowedOrigins = new HashSet<string>(configuredOrigins.Where(o => !string.IsNullOrWhiteSpace(o)), StringComparer.OrdinalIgnoreCase)
 {
-    allowedOriginsList.Add("https://safistore.vercel.app");
-}
-
-// Only allow localhost in development
+    "https://safistore.vercel.app"
+};
 if (builder.Environment.IsDevelopment())
 {
-    if (!allowedOriginsList.Contains("http://localhost:4200"))
-    {
-        allowedOriginsList.Add("http://localhost:4200");
-    }
+    allowedOrigins.Add("http://localhost:4200");
+    allowedOrigins.Add("https://localhost:4200");
 }
 
 builder.Services.AddCors(options =>
 {
     options.AddPolicy("SafiStorePolicy", policy =>
-        policy.WithOrigins(allowedOriginsList.ToArray())
+        policy.WithOrigins(allowedOrigins.ToArray())
               .AllowAnyMethod()
               .AllowAnyHeader()
               .AllowCredentials());
 });
 
-// Rate Limiting Configuration
-builder.Services.Configure<IpRateLimitOptions>(options =>
+// Built-in ASP.NET Core rate limiting: global API budget + strict auth and AI-chat limits.
+builder.Services.AddRateLimiter(options =>
 {
-    builder.Configuration.GetSection("IpRateLimiting").Bind(options);
-    options.EnableEndpointRateLimiting = true;
-
-    options.GeneralRules = new List<RateLimitRule>
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.OnRejected = async (context, ct) =>
     {
-        new RateLimitRule
+        context.HttpContext.Response.ContentType = "application/json";
+        var payload = JsonSerializer.Serialize(new
         {
-            Endpoint = "*",
-            Limit = 100,
-            Period = "1m"
-        },
-        new RateLimitRule
-        {
-            Endpoint = "POST:/api/v1/auth/login",
-            Limit = 5,
-            Period = "1m"
-        },
-        new RateLimitRule
-        {
-            Endpoint = "POST:/api/v1/auth/register",
-            Limit = 5,
-            Period = "1m"
-        },
-        new RateLimitRule
-        {
-            Endpoint = "POST:/api/v1/auth/forgot-password",
-            Limit = 5,
-            Period = "1m"
-        },
-        new RateLimitRule
-        {
-            Endpoint = "POST:/api/v1/auth/reset-password",
-            Limit = 5,
-            Period = "1m"
-        },
-        new RateLimitRule
-        {
-            Endpoint = "POST:/api/v1/auth/change-password",
-            Limit = 5,
-            Period = "1m"
-        }
+            success = false,
+            message = "Too many requests. Please slow down and try again shortly.",
+            error = new { code = "RATE_LIMITED", message = "Too many requests. Please slow down and try again shortly." },
+            timestamp = DateTime.UtcNow
+        });
+        await context.HttpContext.Response.WriteAsync(payload, ct);
     };
+
+    options.AddPolicy("auth", httpContext =>
+        RateLimitPartition.GetFixedWindowLimiter(GetClientKey(httpContext), _ => new FixedWindowRateLimiterOptions
+        {
+            PermitLimit = 10,
+            Window = TimeSpan.FromMinutes(1),
+            QueueLimit = 0
+        }));
+
+    options.AddPolicy("ai-chat", httpContext =>
+        RateLimitPartition.GetFixedWindowLimiter(GetClientKey(httpContext), _ => new FixedWindowRateLimiterOptions
+        {
+            PermitLimit = 20,
+            Window = TimeSpan.FromMinutes(1),
+            QueueLimit = 0
+        }));
 });
 
-builder.Services.AddSingleton<IRateLimitConfiguration, RateLimitConfiguration>();
-builder.Services.AddMemoryCache(); // Required for rate limiting
-builder.Services.AddInMemoryRateLimiting();
+static string GetClientKey(HttpContext context) =>
+    context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
 
-// Swagger
+// Swagger (enabled in Development only; see pipeline below).
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen(c =>
 {
@@ -204,14 +194,13 @@ builder.Services.AddSwaggerGen(c =>
     {{
         new OpenApiSecurityScheme
         {
-            Reference = new OpenApiReference
-                { Type = ReferenceType.SecurityScheme, Id = "Bearer" }
+            Reference = new OpenApiReference { Type = ReferenceType.SecurityScheme, Id = "Bearer" }
         },
         Array.Empty<string>()
     }});
 });
 
-// Services
+// Application services
 builder.Services.AddScoped<IJwtService, JwtService>();
 builder.Services.AddScoped<IProductService, ProductService>();
 builder.Services.AddScoped<ICartService, CartService>();
@@ -219,62 +208,58 @@ builder.Services.AddScoped<IOrderService, OrderService>();
 builder.Services.AddScoped<IUserService, UserService>();
 builder.Services.AddScoped<IReviewService, ReviewService>();
 builder.Services.AddScoped<INotificationService, NotificationService>();
+builder.Services.AddScoped<ICouponService, CouponService>();
+builder.Services.AddScoped<IWishlistService, WishlistService>();
+builder.Services.AddScoped<IAddressService, AddressService>();
+builder.Services.AddScoped<IAdminSummaryService, AdminSummaryService>();
+
+// AI assistant: OpenAI-compatible provider with deterministic database-backed fallback.
+builder.Services.Configure<AiAssistantOptions>(builder.Configuration.GetSection(AiAssistantOptions.SectionName));
+builder.Services.AddSingleton<AiDiagnosticsState>();
+builder.Services.AddScoped<IStoreSnapshotProvider, StoreSnapshotProvider>();
+builder.Services.AddHttpClient<ISafiAiAssistantService, SafiAiAssistantService>(client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(120); // per-request timeout is enforced inside the service
+});
 
 builder.Services.AddHealthChecks()
     .AddDbContextCheck<AppDbContext>();
 builder.Services.AddApplicationInsightsTelemetry();
-builder.Services.AddHttpClient();
 
 var app = builder.Build();
-if (app.Environment.IsDevelopment())
-    app.UseDeveloperExceptionPage();
 
-// Enable Forwarded Headers for IIS/Reverse Proxy (Crucial for HTTPS detection)
+// Forwarded headers for reverse proxies (IIS, containers).
 app.UseForwardedHeaders(new ForwardedHeadersOptions
 {
     ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto
 });
 
-// Middleware pipeline ORDER IS CRITICAL
-app.UseExceptionHandler(appError =>
+app.UseExceptionHandler();
+app.UseStatusCodePages();
+
+if (app.Environment.IsDevelopment())
 {
-    appError.Run(async context =>
+    app.UseSwagger();
+    app.UseSwaggerUI(c =>
     {
-        context.Response.StatusCode = 500;
-        context.Response.ContentType = "application/json";
-        
-        var contextFeature = context.Features.Get<Microsoft.AspNetCore.Diagnostics.IExceptionHandlerFeature>();
-        if (contextFeature != null)
-        {
-            var logger = context.RequestServices.GetRequiredService<ILogger<Program>>();
-            logger.LogError(contextFeature.Error, "Unhandled exception occurred.");
-            
-            // In production, we NEVER expose the full stack trace or internal messages.
-            await context.Response.WriteAsJsonAsync(new 
-            {
-                success = false,
-                message = "An unexpected error occurred. Please contact support.",
-                timestamp = DateTime.UtcNow
-            });
-        }
+        c.SwaggerEndpoint("/swagger/v1/swagger.json", "SafiStore API v1");
+        c.RoutePrefix = "swagger";
     });
-});
-
-// Enable Swagger/UI unconditionally for testing (temporarily)
-app.UseSwagger();
-app.UseSwaggerUI(c =>
+}
+else
 {
-    c.SwaggerEndpoint("/swagger/v1/swagger.json", "SafiStore API v1");
-    c.RoutePrefix = "swagger";
-});
+    app.UseHsts();
+}
 
-app.UseRouting(); // explicitly add UseRouting before UseCors
+app.UseRouting();
 app.UseCors("SafiStorePolicy");
+app.UseRateLimiter();
 
-// Rate Limiting Middleware (must be after UseRouting)
-app.UseIpRateLimiting();
+if (!app.Environment.IsDevelopment() || Environment.GetEnvironmentVariable("ENABLE_HTTPS_REDIRECT") == "true")
+{
+    app.UseHttpsRedirection();
+}
 
-app.UseHttpsRedirection();
 app.UseAuthentication();
 app.UseAuthorization();
 app.MapControllers();
@@ -304,11 +289,11 @@ app.MapHealthChecks("/health", new HealthCheckOptions
 app.MapGet("/ping", () => Results.Ok(new
 {
     message = "SafiStore API is alive",
-    timestamp = DateTime.UtcNow,
-    environment = Environment.GetEnvironmentVariable("ASPNETCORE_ENVIRONMENT")
+    timestamp = DateTime.UtcNow
 }));
 
-// Auto migrate on startup — wrapped so a DB failure doesn't kill the whole app
+// Apply migrations and seed reference data on startup. A DB outage is logged but does not
+// crash the process, so health checks can still report the problem.
 try
 {
     using var scope = app.Services.CreateScope();
@@ -319,7 +304,6 @@ try
     await db.Database.MigrateAsync();
     logger.LogInformation("Migrations applied successfully.");
 
-    // Seed data (categories, products, default admin)
     try
     {
         var userManager = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
@@ -334,9 +318,11 @@ try
 }
 catch (Exception ex)
 {
-    // Log the error but don't crash the app — it may still serve non-DB endpoints
     var logger = app.Services.GetRequiredService<ILogger<Program>>();
     logger.LogError(ex, "Database migration/seeding failed on startup.");
 }
 
 app.Run();
+
+// Exposed for WebApplicationFactory-based integration tests.
+public partial class Program { }

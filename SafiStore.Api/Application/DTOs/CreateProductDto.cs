@@ -23,12 +23,20 @@ namespace SafiStore.Api.Application.DTOs
         [Required]
         public int CategoryId { get; set; }
 
+        [StringLength(64)]
+        public string? Sku { get; set; }
+
+        [StringLength(100)]
+        public string? Brand { get; set; }
+
         [Url]
+        [StringLength(1000)]
         public string? ImageUrl { get; set; }
 
         [Range(0, 999999.99)]
         public decimal? ComparePrice { get; set; }
 
-        public string Status { get; set; } = "Pending";
+        [MaxLength(50)]
+        public List<ProductVariantInputDto>? Variants { get; set; }
     }
 }

@@ -19,36 +19,44 @@ namespace SafiStore.Api.Data
                     await roleManager.CreateAsync(new IdentityRole<int>(role));
             }
 
-            // Seed default admin if no users exist
+            // Seed the first admin ONLY when credentials are supplied through environment variables.
+            // No default password is compiled in or logged.
             if (!await context.Users.AnyAsync())
             {
-                logger.LogInformation("Seeding default admin account...");
-                var adminEmail = "admin@safistore.com";
-                var adminUser = await userManager.FindByEmailAsync(adminEmail);
-                if (adminUser == null)
+                var adminEmail = Environment.GetEnvironmentVariable("SEED_ADMIN_EMAIL")?.Trim();
+                var adminPassword = Environment.GetEnvironmentVariable("SEED_ADMIN_PASSWORD");
+                if (string.IsNullOrWhiteSpace(adminEmail)) adminEmail = "admin@safistore.com";
+
+                if (string.IsNullOrWhiteSpace(adminPassword))
                 {
-                    adminUser = new ApplicationUser
+                    logger.LogWarning(
+                        "No admin account seeded. Set SEED_ADMIN_EMAIL and SEED_ADMIN_PASSWORD environment variables to create the initial administrator.");
+                }
+                else
+                {
+                    logger.LogInformation("Seeding initial admin account...");
+                    var adminUser = new ApplicationUser
                     {
                         UserName = adminEmail,
                         Email = adminEmail,
-                        FirstName = "Super",
-                        LastName = "Admin",
+                        FirstName = Environment.GetEnvironmentVariable("SEED_ADMIN_FIRST_NAME") ?? "Store",
+                        LastName = Environment.GetEnvironmentVariable("SEED_ADMIN_LAST_NAME") ?? "Administrator",
                         Role = "Admin",
                         EmailConfirmed = true,
                         IsActive = true,
                         CreatedAt = DateTime.UtcNow
                     };
 
-                    var result = await userManager.CreateAsync(adminUser, "Admin@123");
+                    var result = await userManager.CreateAsync(adminUser, adminPassword);
                     if (result.Succeeded)
                     {
                         await userManager.AddToRoleAsync(adminUser, "Admin");
-                        logger.LogInformation("Default admin created: admin@safistore.com / Admin@123");
+                        logger.LogInformation("Initial admin account created for {Email}.", adminEmail);
                     }
                     else
                     {
                         logger.LogWarning("Failed to seed admin: {Errors}",
-                            string.Join(", ", result.Errors.Select(e => e.Description)));
+                            string.Join("; ", result.Errors.Select(e => e.Code)));
                     }
                 }
             }
@@ -83,6 +91,7 @@ namespace SafiStore.Api.Data
             }
 
             var now = DateTime.UtcNow;
+            var slugCounter = 0;
 
             var products = new List<Product>
             {
@@ -222,8 +231,62 @@ namespace SafiStore.Api.Data
                 }
             };
 
+            // Assign deterministic SKUs/brands to seeded catalog items so search and admin views
+            // have realistic data without hardcoding values on every object initializer.
+            string? GuessBrand(string title)
+            {
+                if (title.Contains("MacBook", StringComparison.OrdinalIgnoreCase) ||
+                    title.Contains("iPhone", StringComparison.OrdinalIgnoreCase) ||
+                    title.Contains("AirPods", StringComparison.OrdinalIgnoreCase) ||
+                    title.Contains("Apple Watch", StringComparison.OrdinalIgnoreCase)) return "Apple";
+                if (title.Contains("Samsung", StringComparison.OrdinalIgnoreCase)) return "Samsung";
+                if (title.Contains("Sony", StringComparison.OrdinalIgnoreCase)) return "Sony";
+                if (title.Contains("Dell", StringComparison.OrdinalIgnoreCase)) return "Dell";
+                if (title.Contains("ASUS", StringComparison.OrdinalIgnoreCase)) return "ASUS";
+                if (title.Contains("Google", StringComparison.OrdinalIgnoreCase)) return "Google";
+                if (title.Contains("Logitech", StringComparison.OrdinalIgnoreCase)) return "Logitech";
+                if (title.Contains("PlayStation", StringComparison.OrdinalIgnoreCase)) return "Sony";
+                return null;
+            }
+
+            foreach (var product in products)
+            {
+                slugCounter++;
+                product.Sku ??= $"SAF-{product.CategoryId:D2}-{slugCounter:D3}";
+                product.Brand ??= GuessBrand(product.Title);
+            }
+
             await context.Products.AddRangeAsync(products);
             await context.SaveChangesAsync();
+
+            // Seed sample promo codes for a working checkout experience (no real-world value).
+            if (!await context.Coupons.AnyAsync())
+            {
+                await context.Coupons.AddRangeAsync(
+                    new Coupon
+                    {
+                        Code = "WELCOME10",
+                        Description = "10% off orders over $100",
+                        DiscountType = "percent",
+                        DiscountValue = 10m,
+                        MinOrderAmount = 100m,
+                        MaxUses = 1000,
+                        IsActive = true,
+                        CreatedAt = now
+                    },
+                    new Coupon
+                    {
+                        Code = "SAVE20",
+                        Description = "$20 off orders over $200",
+                        DiscountType = "fixed",
+                        DiscountValue = 20m,
+                        MinOrderAmount = 200m,
+                        MaxUses = 500,
+                        IsActive = true,
+                        CreatedAt = now
+                    });
+                await context.SaveChangesAsync();
+            }
 
             logger.LogInformation("Seeding completed: {Count} categories, {ProductCount} products.",
                 categories.Count, products.Count);
