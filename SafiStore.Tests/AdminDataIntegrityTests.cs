@@ -166,5 +166,32 @@ namespace SafiStore.Tests
             await DbSeeder.EnsureSampleCouponsSeededAsync(db, DateTime.UtcNow, NullLogger.Instance);
             Assert.Equal(2, await db.Coupons.CountAsync());
         }
+
+        [Fact]
+        public async Task EnsureSampleCouponsSeededAsync_AddsMissingSamples_WhenOtherCouponsExist()
+        {
+            using var testDb = new SqliteTestDb();
+            using var db = testDb.CreateContext();
+            SeedHelpers.AddCategory(db, "Audio");
+            db.Coupons.Add(new Coupon
+            {
+                Code = "QATEST10",
+                DiscountType = "percent",
+                DiscountValue = 10m,
+                MinOrderAmount = 50m,
+                MaxUses = 5,
+                IsActive = true,
+                CreatedAt = DateTime.UtcNow
+            });
+            await db.SaveChangesAsync();
+
+            await DbSeeder.EnsureSampleCouponsSeededAsync(db, DateTime.UtcNow, NullLogger.Instance);
+
+            var codes = await db.Coupons.Select(c => c.Code).OrderBy(c => c).ToListAsync();
+            Assert.Equal(new[] { "QATEST10", "SAVE20", "WELCOME10" }, codes);
+
+            await DbSeeder.EnsureSampleCouponsSeededAsync(db, DateTime.UtcNow, NullLogger.Instance);
+            Assert.Equal(3, await db.Coupons.CountAsync());
+        }
     }
 }

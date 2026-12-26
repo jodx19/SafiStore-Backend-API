@@ -267,16 +267,19 @@ namespace SafiStore.Api.Data
         }
 
         /// <summary>
-        /// Seeds the sample promo codes (no real-world value) when the coupons table is empty.
-        /// Runs independently of catalog seeding so existing databases still receive them.
+        /// Seeds the sample promo codes (no real-world value) that are missing from the database.
+        /// Runs independently of catalog seeding so existing databases still receive them, and
+        /// does not get blocked by manually created coupons.
         /// </summary>
         public static async Task EnsureSampleCouponsSeededAsync(AppDbContext context, DateTime now, ILogger logger)
         {
-            if (await context.Coupons.AnyAsync())
-                return;
+            var existingCodes = await context.Coupons.AsNoTracking().Select(c => c.Code).ToListAsync();
+            var have = new HashSet<string>(existingCodes, StringComparer.OrdinalIgnoreCase);
 
-            await context.Coupons.AddRangeAsync(
-                new Coupon
+            var missing = new List<Coupon>();
+            if (!have.Contains("WELCOME10"))
+            {
+                missing.Add(new Coupon
                 {
                     Code = "WELCOME10",
                     Description = "10% off orders over $100",
@@ -286,8 +289,11 @@ namespace SafiStore.Api.Data
                     MaxUses = 1000,
                     IsActive = true,
                     CreatedAt = now
-                },
-                new Coupon
+                });
+            }
+            if (!have.Contains("SAVE20"))
+            {
+                missing.Add(new Coupon
                 {
                     Code = "SAVE20",
                     Description = "$20 off orders over $200",
@@ -298,8 +304,14 @@ namespace SafiStore.Api.Data
                     IsActive = true,
                     CreatedAt = now
                 });
+            }
+
+            if (missing.Count == 0)
+                return;
+
+            await context.Coupons.AddRangeAsync(missing);
             await context.SaveChangesAsync();
-            logger.LogInformation("Seeded sample promo codes.");
+            logger.LogInformation("Seeded {Count} sample promo code(s).", missing.Count);
         }
     }
 }
