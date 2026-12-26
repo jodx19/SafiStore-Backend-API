@@ -9,10 +9,19 @@ namespace SafiStore.Api.Models.Domain
         public const string Delivered = "Delivered";
         public const string Cancelled = "Cancelled";
 
+        /// <summary>Legacy status persisted by early builds; treated as <see cref="Pending"/>.</summary>
+        public const string LegacyConfirmed = "confirmed";
+
         public static readonly IReadOnlyList<string> All = new[]
         {
             Pending, Processing, Shipped, Delivered, Cancelled
         };
+
+        private static readonly IReadOnlyDictionary<string, string> Aliases =
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                [LegacyConfirmed] = Pending
+            };
 
         private static readonly IReadOnlyDictionary<string, string[]> Transitions =
             new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase)
@@ -27,7 +36,9 @@ namespace SafiStore.Api.Models.Domain
         public static string? Normalize(string? status)
         {
             if (string.IsNullOrWhiteSpace(status)) return null;
-            return All.FirstOrDefault(s => string.Equals(s, status.Trim(), StringComparison.OrdinalIgnoreCase));
+            var trimmed = status.Trim();
+            if (Aliases.TryGetValue(trimmed, out var alias)) return alias;
+            return All.FirstOrDefault(s => string.Equals(s, trimmed, StringComparison.OrdinalIgnoreCase));
         }
 
         public static bool CanTransition(string from, string to)

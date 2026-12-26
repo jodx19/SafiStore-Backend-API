@@ -139,19 +139,25 @@ namespace SafiStore.Api.Infrastructure.Services
 
         public async Task<ServiceResult<bool>> SetDefaultAsync(int userId, int id, CancellationToken ct = default)
         {
-            var address = await _context.UserAddresses.FirstOrDefaultAsync(a => a.Id == id && a.UserId == userId, ct);
-            if (address == null)
-                return ServiceResult<bool>.Fail("NOT_FOUND", "Address not found.");
+            // SQL Server is configured with EnableRetryOnFailure, so every user-initiated
+            // transaction has to run through the provider's execution strategy.
+            var strategy = _context.Database.CreateExecutionStrategy();
+            return await strategy.ExecuteAsync(async () =>
+            {
+                await using var tx = await _context.Database.BeginTransactionAsync(ct);
+                var address = await _context.UserAddresses.FirstOrDefaultAsync(a => a.Id == id && a.UserId == userId, ct);
+                if (address == null)
+                    return ServiceResult<bool>.Fail("NOT_FOUND", "Address not found.");
 
-            await using var tx = await _context.Database.BeginTransactionAsync(ct);
-            await _context.UserAddresses
-                .Where(a => a.UserId == userId && a.Id != id && a.IsDefault)
-                .ExecuteUpdateAsync(s => s.SetProperty(a => a.IsDefault, false), ct);
-            address.IsDefault = true;
-            address.UpdatedAt = DateTime.UtcNow;
-            await _context.SaveChangesAsync(ct);
-            await tx.CommitAsync(ct);
-            return ServiceResult<bool>.SuccessResult(true, "Default address updated");
+                await _context.UserAddresses
+                    .Where(a => a.UserId == userId && a.Id != id && a.IsDefault)
+                    .ExecuteUpdateAsync(s => s.SetProperty(a => a.IsDefault, false), ct);
+                address.IsDefault = true;
+                address.UpdatedAt = DateTime.UtcNow;
+                await _context.SaveChangesAsync(ct);
+                await tx.CommitAsync(ct);
+                return ServiceResult<bool>.SuccessResult(true, "Default address updated");
+            });
         }
 
         private Task ClearDefaultAsync(int userId, CancellationToken ct) =>

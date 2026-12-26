@@ -64,6 +64,7 @@ namespace SafiStore.Api.Data
             if (await context.Categories.AnyAsync())
             {
                 logger.LogInformation("Database already seeded with categories.");
+                await EnsureSampleCouponsSeededAsync(context, DateTime.UtcNow, logger);
                 return;
             }
 
@@ -259,37 +260,46 @@ namespace SafiStore.Api.Data
             await context.Products.AddRangeAsync(products);
             await context.SaveChangesAsync();
 
-            // Seed sample promo codes for a working checkout experience (no real-world value).
-            if (!await context.Coupons.AnyAsync())
-            {
-                await context.Coupons.AddRangeAsync(
-                    new Coupon
-                    {
-                        Code = "WELCOME10",
-                        Description = "10% off orders over $100",
-                        DiscountType = "percent",
-                        DiscountValue = 10m,
-                        MinOrderAmount = 100m,
-                        MaxUses = 1000,
-                        IsActive = true,
-                        CreatedAt = now
-                    },
-                    new Coupon
-                    {
-                        Code = "SAVE20",
-                        Description = "$20 off orders over $200",
-                        DiscountType = "fixed",
-                        DiscountValue = 20m,
-                        MinOrderAmount = 200m,
-                        MaxUses = 500,
-                        IsActive = true,
-                        CreatedAt = now
-                    });
-                await context.SaveChangesAsync();
-            }
+            await EnsureSampleCouponsSeededAsync(context, now, logger);
 
             logger.LogInformation("Seeding completed: {Count} categories, {ProductCount} products.",
                 categories.Count, products.Count);
+        }
+
+        /// <summary>
+        /// Seeds the sample promo codes (no real-world value) when the coupons table is empty.
+        /// Runs independently of catalog seeding so existing databases still receive them.
+        /// </summary>
+        public static async Task EnsureSampleCouponsSeededAsync(AppDbContext context, DateTime now, ILogger logger)
+        {
+            if (await context.Coupons.AnyAsync())
+                return;
+
+            await context.Coupons.AddRangeAsync(
+                new Coupon
+                {
+                    Code = "WELCOME10",
+                    Description = "10% off orders over $100",
+                    DiscountType = "percent",
+                    DiscountValue = 10m,
+                    MinOrderAmount = 100m,
+                    MaxUses = 1000,
+                    IsActive = true,
+                    CreatedAt = now
+                },
+                new Coupon
+                {
+                    Code = "SAVE20",
+                    Description = "$20 off orders over $200",
+                    DiscountType = "fixed",
+                    DiscountValue = 20m,
+                    MinOrderAmount = 200m,
+                    MaxUses = 500,
+                    IsActive = true,
+                    CreatedAt = now
+                });
+            await context.SaveChangesAsync();
+            logger.LogInformation("Seeded sample promo codes.");
         }
     }
 }

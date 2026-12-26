@@ -36,13 +36,15 @@ namespace SafiStore.Api.Infrastructure.Services
                 .Take(2000)
                 .ToListAsync(ct);
 
-            var nonCancelled = orders.Where(o => o.Status != OrderStatuses.Cancelled).ToList();
+            var nonCancelled = orders
+                .Where(o => OrderStatuses.Normalize(o.Status) != OrderStatuses.Cancelled)
+                .ToList();
             var totalRevenue = PricingRules.RoundMoney(nonCancelled.Sum(o => o.TotalAmount));
             var totalOrders = orders.Count;
 
             var totalProducts = await _context.Products.CountAsync(p => !p.IsDeleted, ct);
             var totalCustomers = await _context.Users.CountAsync(u => u.Role == "Customer", ct);
-            var pendingOrders = orders.Count(o => o.Status == OrderStatuses.Pending);
+            var pendingOrders = orders.Count(o => OrderStatuses.Normalize(o.Status) == OrderStatuses.Pending);
 
             var lowStock = await _context.Products
                 .AsNoTracking()
@@ -59,7 +61,7 @@ namespace SafiStore.Api.Infrastructure.Services
                 .ToListAsync(ct);
 
             var ordersByStatus = orders
-                .GroupBy(o => o.Status)
+                .GroupBy(o => OrderStatuses.Normalize(o.Status) ?? o.Status)
                 .Select(g => new StatusCountDto { Status = g.Key, Count = g.Count() })
                 .OrderByDescending(x => x.Count)
                 .ToList();
@@ -125,7 +127,7 @@ namespace SafiStore.Api.Infrastructure.Services
                     UserId = o.UserId,
                     CustomerName = o.User != null ? $"{o.User.FirstName} {o.User.LastName}".Trim() : null,
                     CustomerEmail = o.User?.Email,
-                    Status = o.Status,
+                    Status = OrderStatuses.Normalize(o.Status) ?? o.Status,
                     TotalAmount = o.TotalAmount,
                     SubtotalAmount = o.SubtotalAmount,
                     DiscountAmount = o.DiscountAmount,

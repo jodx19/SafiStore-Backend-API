@@ -233,7 +233,11 @@ namespace SafiStore.Api.Infrastructure.Services
             {
                 var normalized = OrderStatuses.Normalize(status);
                 if (normalized != null)
-                    query = query.Where(o => o.Status == normalized);
+                {
+                    query = normalized == OrderStatuses.Pending
+                        ? query.Where(o => o.Status == OrderStatuses.Pending || o.Status == OrderStatuses.LegacyConfirmed)
+                        : query.Where(o => o.Status == normalized);
+                }
             }
 
             var total = await query.CountAsync(ct);
@@ -400,7 +404,9 @@ namespace SafiStore.Api.Infrastructure.Services
             City = o.City,
             Country = o.Country,
             PostalCode = o.PostalCode,
-            Status = o.Status,
+            Status = o.Status == OrderStatuses.Pending || o.Status == OrderStatuses.LegacyConfirmed
+                ? OrderStatuses.Pending
+                : o.Status,
             CreatedAt = o.CreatedAt,
             UpdatedAt = o.UpdatedAt,
             ShippedAt = o.ShippedAt,

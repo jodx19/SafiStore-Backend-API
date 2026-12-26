@@ -29,6 +29,7 @@ namespace SafiStore.Api.Infrastructure.Services
                     FirstName = u.FirstName,
                     LastName  = u.LastName,
                     Email     = u.Email!,
+                    Role      = u.Role ?? string.Empty,
                     IsActive  = u.IsActive,
                     CreatedAt = u.CreatedAt
                 })
